@@ -1,0 +1,65 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <Import Project="..\..\local.tizen.props" Condition="Exists('..\..\local.tizen.props')" />
+
+  <PropertyGroup>
+    <TargetFramework>net6.0-tizen9.0</TargetFramework>
+    <RollForward>LatestMajor</RollForward>
+    <CheckEolTargetFramework>false</CheckEolTargetFramework>
+    <OutputType>Exe</OutputType>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <LangVersion>12.0</LangVersion>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\Nuvio.Tizen.Core\Nuvio.Tizen.Core.csproj" />
+  </ItemGroup>
+
+  <ItemGroup Condition="Exists('lib\libnuvio_ass.so')">
+    <Content Include="lib\libnuvio_ass.so" CopyToOutputDirectory="PreserveNewest" Link="lib\libnuvio_ass.so" />
+    <Content Include="lib\libnuvio_ass.so" CopyToOutputDirectory="PreserveNewest" Link="libnuvio_ass.so" />
+  </ItemGroup>
+
+  <Target Name="GenerateNuvioBuildConfig" BeforeTargets="CoreCompile">
+    <PropertyGroup>
+      <_BuildConfigFile>$(IntermediateOutputPath)NuvioBuildConfig.g.cs</_BuildConfigFile>
+      <_EscSupabaseUrl>$([System.String]::Copy('$(NuvioSupabaseUrl)').Replace('\', '\\').Replace('"', '\"'))</_EscSupabaseUrl>
+      <_EscSupabaseAnonKey>$([System.String]::Copy('$(NuvioSupabaseAnonKey)').Replace('\', '\\').Replace('"', '\"'))</_EscSupabaseAnonKey>
+      <_EscTvLoginUrl>$([System.String]::Copy('$(NuvioTvLoginWebBaseUrl)').Replace('\', '\\').Replace('"', '\"'))</_EscTvLoginUrl>
+      <_EscDeviceLoginUrl>$([System.String]::Copy('$(NuvioDeviceLoginWebBaseUrl)').Replace('\', '\\').Replace('"', '\"'))</_EscDeviceLoginUrl>
+      <_EscTmdbApiKey>$([System.String]::Copy('$(NuvioTmdbApiKey)').Replace('\', '\\').Replace('"', '\"'))</_EscTmdbApiKey>
+      <_EscTraktClientId>$([System.String]::Copy('$(NuvioTraktClientId)').Replace('\', '\\').Replace('"', '\"'))</_EscTraktClientId>
+      <_EscTraktClientSecret>$([System.String]::Copy('$(NuvioTraktClientSecret)').Replace('\', '\\').Replace('"', '\"'))</_EscTraktClientSecret>
+      <_EscSimklClientId>$([System.String]::Copy('$(NuvioSimklClientId)').Replace('\', '\\').Replace('"', '\"'))</_EscSimklClientId>
+      <_EscSimklClientSecret>$([System.String]::Copy('$(NuvioSimklClientSecret)').Replace('\', '\\').Replace('"', '\"'))</_EscSimklClientSecret>
+      <_EscAnimeSkipClientId>$([System.String]::Copy('$(NuvioAnimeSkipClientId)').Replace('\', '\\').Replace('"', '\"'))</_EscAnimeSkipClientId>
+    </PropertyGroup>
+    <PropertyGroup>
+      <_EscTvLoginUrl Condition="'$(_EscTvLoginUrl)' == ''">https://nuvio.tv/tv-login</_EscTvLoginUrl>
+      <_EscDeviceLoginUrl Condition="'$(_EscDeviceLoginUrl)' == ''">https://nuvio.tv/link</_EscDeviceLoginUrl>
+    </PropertyGroup>
+    <ItemGroup>
+      <_BuildConfigLines Include="// Auto-generated from local.tizen.props" />
+      <_BuildConfigLines Include="namespace Nuvio.Tizen.Poc%3B" />
+      <_BuildConfigLines Include="internal static class NuvioBuildConfig" />
+      <_BuildConfigLines Include="{" />
+      <_BuildConfigLines Include="    public const string SupabaseUrl = &quot;$(_EscSupabaseUrl)&quot;%3B" />
+      <_BuildConfigLines Include="    public const string SupabaseAnonKey = &quot;$(_EscSupabaseAnonKey)&quot;%3B" />
+      <_BuildConfigLines Include="    public const string TvLoginWebBaseUrl = &quot;$(_EscTvLoginUrl)&quot;%3B" />
+      <_BuildConfigLines Include="    public const string DeviceLoginWebBaseUrl = &quot;$(_EscDeviceLoginUrl)&quot;%3B" />
+      <_BuildConfigLines Include="    public const string TmdbApiKey = &quot;$(_EscTmdbApiKey)&quot;%3B" />
+      <_BuildConfigLines Include="    public const string TraktClientId = &quot;$(_EscTraktClientId)&quot;%3B" />
+      <_BuildConfigLines Include="    public const string TraktClientSecret = &quot;$(_EscTraktClientSecret)&quot;%3B" />
+      <_BuildConfigLines Include="    public const string SimklClientId = &quot;$(_EscSimklClientId)&quot;%3B" />
+      <_BuildConfigLines Include="    public const string SimklClientSecret = &quot;$(_EscSimklClientSecret)&quot;%3B" />
+      <_BuildConfigLines Include="    public const string AnimeSkipClientId = &quot;$(_EscAnimeSkipClientId)&quot;%3B" />
+      <_BuildConfigLines Include="}" />
+    </ItemGroup>
+    <WriteLinesToFile File="$(_BuildConfigFile)" Lines="@(_BuildConfigLines)" Overwrite="true" WriteOnlyWhenDifferent="true" />
+    <ItemGroup>
+      <Compile Include="$(_BuildConfigFile)" />
+    </ItemGroup>
+  </Target>
+
+</Project>

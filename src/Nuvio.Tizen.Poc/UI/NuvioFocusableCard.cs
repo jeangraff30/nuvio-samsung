@@ -1,0 +1,189 @@
+using Nuvio.Tizen.Poc.Theme;
+using Tizen.NUI;
+using Tizen.NUI.BaseComponents;
+
+namespace Nuvio.Tizen.Poc.UI;
+
+/// <summary>
+/// Focusable DALi container replicating NuvioTV's focus ring (2-3px border), smooth 1.02x scale-up,
+/// and OK button short-press (Activated) vs long-press >= 600ms (LongPressed).
+/// </summary>
+public class NuvioFocusableCard : View
+{
+    private Color _normalBackground;
+    private readonly Color _focusedBackground;
+    private readonly Color _focusRingColor;
+    private readonly float _focusedScale;
+    private readonly bool _borderless;
+    private readonly bool _enableDepthShadow;
+    private readonly Shadow? _restingShadow;
+    private readonly Shadow? _focusedShadow;
+    private Animation? _focusAnim;
+    private long _pressDownTicks;
+    private bool _isFocused;
+
+    public string TagId { get; set; } = string.Empty;
+    public event EventHandler? Activated;
+    public event EventHandler? LongPressed;
+
+    public NuvioFocusableCard(
+        float width,
+        float height,
+        Color? normalBackground = null,
+        Color? focusedBackground = null,
+        Color? focusRingColor = null,
+        float cornerRadius = NuvioThemeTokens.CardCornerRadius,
+        float focusedScale = NuvioThemeTokens.FocusedScale,
+        bool borderless = false,
+        bool enableDepthShadow = false)
+    {
+        _normalBackground = normalBackground ?? NuvioThemeTokens.BackgroundCard;
+        _focusedBackground = focusedBackground ?? NuvioThemeTokens.FocusBackground;
+        _focusRingColor = focusRingColor ?? NuvioThemeTokens.FocusRing;
+        _focusedScale = focusedScale;
+        _borderless = borderless;
+        _enableDepthShadow = enableDepthShadow;
+
+        Size = new Size(width, height);
+        CornerRadius = NuvioThemeTokens.UniformRadius(cornerRadius);
+        CornerRadiusPolicy = VisualTransformPolicyType.Absolute;
+        BackgroundColor = _normalBackground;
+        BorderlineWidth = _borderless ? 0f : 1f;
+        BorderlineColor = _borderless ? Color.Transparent : NuvioThemeTokens.Border;
+        Focusable = true;
+        FocusableInTouch = true;
+        PivotPoint = Position.PivotPointCenter;
+
+        if (_enableDepthShadow)
+        {
+            // Authentic Nuvio TV resting ambient shadow + deeper lifted shadow on focus
+            _restingShadow = new Shadow(20f, NuvioThemeTokens.FromHex("#000000", 0.32f), new Vector2(0f, 8f), new Vector2(-2f, -2f));
+            _focusedShadow = new Shadow(46f, NuvioThemeTokens.FromHex("#000000", 0.62f), new Vector2(0f, 24f), new Vector2(-4f, -2f));
+            BoxShadow = _restingShadow;
+        }
+
+        FocusGained += OnFocusGained;
+        FocusLost += OnFocusLost;
+        KeyEvent += OnCardKeyEvent;
+    }
+
+    public void TriggerActivated() => Activated?.Invoke(this, EventArgs.Empty);
+
+    public void SetNormalBackground(Color color)
+    {
+        _normalBackground = color;
+        if (!_isFocused)
+        {
+            BackgroundColor = _normalBackground;
+        }
+    }
+
+    private void OnFocusGained(object? sender, EventArgs e)
+    {
+        _isFocused = true;
+        BackgroundColor = _focusedBackground;
+        if (_borderless)
+        {
+            BorderlineWidth = 0f;
+            BorderlineColor = Color.Transparent;
+            if (_enableDepthShadow) RaiseToTop();
+        }
+        else
+        {
+            BorderlineWidth = NuvioThemeTokens.FocusedBorderWidth;
+            BorderlineColor = _focusRingColor;
+        }
+        if (_enableDepthShadow && _focusedShadow is not null)
+        {
+            BoxShadow = _focusedShadow;
+        }
+        AnimateScale(_focusedScale);
+    }
+
+    private void OnFocusLost(object? sender, EventArgs e)
+    {
+        _isFocused = false;
+        _pressDownTicks = 0;
+        BackgroundColor = _normalBackground;
+        if (_borderless)
+        {
+            BorderlineWidth = 0f;
+            BorderlineColor = Color.Transparent;
+        }
+        else
+        {
+            BorderlineWidth = 1f;
+            BorderlineColor = NuvioThemeTokens.Border;
+        }
+        if (_enableDepthShadow)
+        {
+            BoxShadow = _restingShadow;
+        }
+        AnimateScale(1.0f);
+    }
+
+    private bool OnCardKeyEvent(object source, KeyEventArgs e)
+    {
+        if (e.Key.KeyPressedName is not ("Return" or "KP_Enter" or "Select"))
+        {
+            return false;
+        }
+
+        if (e.Key.State == Key.StateType.Down)
+        {
+            if (_pressDownTicks == 0)
+            {
+                _pressDownTicks = Environment.TickCount64;
+            }
+            return true;
+        }
+
+        if (e.Key.State == Key.StateType.Up)
+        {
+            if (_pressDownTicks == 0)
+            {
+                return false;
+            }
+
+            long heldMs = Environment.TickCount64 - _pressDownTicks;
+            _pressDownTicks = 0;
+
+            if (heldMs >= 600)
+            {
+                LongPressed?.Invoke(this, EventArgs.Empty);
+            }
+            else
+            {
+                Activated?.Invoke(this, EventArgs.Empty);
+            }
+            return true;
+        }
+
+        return false;
+    }
+
+    private void AnimateScale(float target)
+    {
+        try
+        {
+            if (_focusAnim is null)
+            {
+                _focusAnim = new Animation(180)
+                {
+                    DefaultAlphaFunction = new AlphaFunction(AlphaFunction.BuiltinFunctions.EaseOutSine)
+                };
+            }
+            else
+            {
+                _focusAnim.Stop();
+                _focusAnim.Clear();
+            }
+            _focusAnim.AnimateTo(this, "Scale", new Vector3(target, target, 1f));
+            _focusAnim.Play();
+        }
+        catch
+        {
+            Scale = new Vector3(target, target, 1f);
+        }
+    }
+}

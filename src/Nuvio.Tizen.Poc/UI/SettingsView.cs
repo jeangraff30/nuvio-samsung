@@ -1,0 +1,749 @@
+using Nuvio.Tizen.Core.Localization;
+using Nuvio.Tizen.Core.Models;
+using Nuvio.Tizen.Poc.Theme;
+using Nuvio.Tizen.Poc.UI.Player;
+using Tizen.NUI;
+using Tizen.NUI.BaseComponents;
+
+namespace Nuvio.Tizen.Poc.UI;
+
+/// <summary>
+/// Nuvio TV (tvOS 18) Settings ("Ajustes") screen matching reference photos:
+/// - Matte slate-lavender background (#54566B -> #404254)
+/// - Large minimalist outline icon on the left (globe / sliders / user / gear)
+/// - Rounded pill rows on the right turning crisp white on focus with value + ">" chevron
+/// - Dedicated Nuvio TV sub-picker screen (e.g. Idioma de áudio, Legendas, Tema) with checkmark "✓"
+/// </summary>
+public sealed class SettingsView : View
+{
+    private sealed record PickerChoice(string Title, string Subtitle, string Value);
+
+    private readonly View _mainContainer;
+    private readonly ImageView _leftIcon;
+    private readonly TextLabel _statusToast;
+    private readonly NuvioVerticalList _list;
+    private readonly List<NuvioFocusableCard> _cards = new();
+
+    // Sub-picker screen (Photo 6: "Idioma" with large globe on left + white pill list with ✓)
+    private readonly View _subPickerContainer;
+    private readonly ImageView _subPickerIcon;
+    private readonly TextLabel _subPickerTitle;
+    private readonly NuvioVerticalList _subPickerList;
+    private readonly List<NuvioFocusableCard> _subPickerCards = new();
+
+    private View? _topReturnTarget;
+    private AppUserSettings _settings = new();
+    private TraktAuthSession? _traktSession;
+    private SimklAuthSession? _simklSession;
+    private bool _traktConfigured;
+    private bool _simklConfigured;
+    private bool _animeSkipEnvClientConfigured;
+    private bool _inSubPicker;
+    private int _returnRowIndex;
+
+    public event Action<AppUserSettings>? SettingsChanged;
+    public event Action? ClearCacheRequested;
+    public event Action? OpenAccountRequested;
+    public event Action? OpenAddonsRequested;
+    public event Action? OpenDiagnosticsRequested;
+    public event Action? TraktConnectRequested;
+    public event Action? TraktSyncRequested;
+    public event Action? TraktDisconnectRequested;
+    public event Action? SimklConnectRequested;
+    public event Action? SimklSyncRequested;
+    public event Action? SimklDisconnectRequested;
+
+    public SettingsView()
+    {
+        Size = new Size(NuvioThemeTokens.ViewportWidth, NuvioThemeTokens.ViewportHeight);
+        Position = new Position(0, 0);
+        BackgroundColor = NuvioThemeTokens.FromHex("#4B4D61");
+
+        // Matte tvOS slate-lavender vertical gradient (exact match to Nuvio TV Ajustes photo)
+        Add(PlayerVisualHelper.CreateVerticalGradient(
+            0f, 0f, NuvioThemeTokens.ViewportWidth, NuvioThemeTokens.ViewportHeight,
+            (0.0f, NuvioThemeTokens.FromHex("#54566B")),
+            (0.55f, NuvioThemeTokens.FromHex("#4A4C5F")),
+            (1.0f, NuvioThemeTokens.FromHex("#404254"))));
+
+        // ── Main 2-column Settings View ──
+        _mainContainer = new View
+        {
+            Position = new Position(0, 0),
+            Size = new Size(NuvioThemeTokens.ViewportWidth, NuvioThemeTokens.ViewportHeight),
+            BackgroundColor = Color.Transparent
+        };
+        Add(_mainContainer);
+
+        _leftIcon = new ImageView
+        {
+            Position = new Position(210, 264),
+            Size = new Size(360, 360),
+            FittingMode = FittingModeType.ShrinkToFit
+        };
+        _mainContainer.Add(_leftIcon);
+
+        _statusToast = new TextLabel
+        {
+            Position = new Position(110, 668),
+            Size = new Size(560, 44),
+            Text = string.Empty,
+            FontFamily = NuvioThemeTokens.PrimaryFontFamily,
+            PixelSize = 20f,
+            TextColor = new Color(1f, 1f, 1f, 0.76f),
+            HorizontalAlignment = HorizontalAlignment.Center,
+            VerticalAlignment = VerticalAlignment.Center,
+            Ellipsis = true
+        };
+        _mainContainer.Add(_statusToast);
+
+        // Largura generosa (940px) com pílulas de 820px centralizadas (48px de folga lateral) para nunca cortar escala/sombra!
+        _list = new NuvioVerticalList(940f, 940f, gap: 4f)
+        {
+            Position = new Position(828, 92)
+        };
+        _mainContainer.Add(_list);
+
+        // ── Sub-Picker Screen (exact Nuvio TV "Idioma" photo, 1920x1080) ──
+        _subPickerContainer = new View
+        {
+            Position = new Position(0, 0),
+            Size = new Size(NuvioThemeTokens.ViewportWidth, NuvioThemeTokens.ViewportHeight),
+            BackgroundColor = Color.Transparent
+        };
+
+        _subPickerTitle = new TextLabel
+        {
+            Position = new Position(120, 74),
+            Size = new Size(1680, 56),
+            Text = string.Empty,
+            FontFamily = NuvioThemeTokens.PrimaryFontFamily,
+            PixelSize = 44f,
+            TextColor = Color.White,
+            HorizontalAlignment = HorizontalAlignment.Center,
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        NuvioUiComponents.ApplyFontWeight(_subPickerTitle, "bold");
+        _subPickerContainer.Add(_subPickerTitle);
+
+        _subPickerIcon = new ImageView
+        {
+            Position = new Position(210, 294),
+            Size = new Size(360, 360),
+            FittingMode = FittingModeType.ShrinkToFit
+        };
+        _subPickerContainer.Add(_subPickerIcon);
+
+        _subPickerList = new NuvioVerticalList(940f, 820f, gap: 6f)
+        {
+            Position = new Position(828, 176)
+        };
+        _subPickerContainer.Add(_subPickerList);
+
+        _subPickerContainer.Hide();
+        Add(_subPickerContainer);
+
+        SetLeftIcon("globe");
+    }
+
+    public bool IsSubPickerOpen => _inSubPicker;
+
+    public bool HandleBackKey()
+    {
+        if (!_inSubPicker) return false;
+        CloseSubPicker();
+        return true;
+    }
+
+    public View? GetPrimaryFocusView() =>
+        _inSubPicker
+            ? (_subPickerCards.Count > 0 ? _subPickerCards[0] : null)
+            : (_cards.Count > 0 ? _cards[0] : null);
+
+    public void BindTopExitView(View? topNav)
+    {
+        _topReturnTarget = topNav;
+        if (_cards.Count > 0)
+        {
+            _cards[0].UpFocusableView = topNav;
+        }
+        foreach (var card in _cards)
+        {
+            card.LeftFocusableView = null;
+        }
+    }
+
+    public void SetStatus(string message) => _statusToast.Text = message;
+
+    public void BindState(
+        AppUserSettings settings,
+        TraktAuthSession? traktSession = null,
+        SimklAuthSession? simklSession = null,
+        bool traktConfigured = false,
+        bool simklConfigured = false,
+        bool animeSkipEnvClientConfigured = false)
+    {
+        _settings = settings;
+        _traktSession = traktSession;
+        _simklSession = simklSession;
+        _traktConfigured = traktConfigured;
+        _simklConfigured = simklConfigured;
+        _animeSkipEnvClientConfigured = animeSkipEnvClientConfigured;
+        if (_inSubPicker)
+        {
+            CloseSubPicker();
+        }
+        RebuildRows(keepFocusIndex: false);
+    }
+
+    private void RebuildRows(bool keepFocusIndex)
+    {
+        // Captura o índice real dentro de _cards (ignorando títulos de seção) para nunca pular para o final ao ativar/desativar!
+        int prevCardIdx = -1;
+        if (keepFocusIndex)
+        {
+            var curFocused = FocusManager.Instance.GetCurrentFocusView() as NuvioFocusableCard;
+            if (curFocused is not null) prevCardIdx = _cards.IndexOf(curFocused);
+            if (prevCardIdx < 0) prevCardIdx = _returnRowIndex;
+        }
+        _list.ClearEntries();
+        _cards.Clear();
+
+        // Top standalone pill: Perfis (exact Nuvio TV Ajustes photo!)
+        AddPillRow(L.T("settings.profiles_account"), string.Empty, "user", showChevron: true, () => OpenAccountRequested?.Invoke());
+
+        AddSectionLabel(L.T("settings.section_general"));
+        AddPillRow(L.T("settings.app_language"), L.GetLanguageNativeName(_settings.AppLanguage), "globe", showChevron: true, () =>
+        {
+            OpenSubPicker(
+                L.T("settings.app_language"),
+                "globe",
+                L.NormalizeLanguageCode(_settings.AppLanguage),
+                L.SupportedLanguages
+                    .Select(lang => new PickerChoice(lang.NativeName, lang.EnglishName, lang.Code))
+                    .ToArray(),
+                val =>
+                {
+                    L.SetLanguage(val);
+                    UpdateSettings(_settings with { AppLanguage = val });
+                    SetStatus(L.F("settings.app_language_restart_hint", L.GetLanguageNativeName(val)));
+                });
+        });
+        AddPillRow(L.T("settings.addons_sources"), string.Empty, "puzzle", showChevron: true, () => OpenAddonsRequested?.Invoke());
+        AddPillRow(L.T("settings.audio_language"), FormatLang(_settings.PreferredAudioLanguage), "globe", showChevron: true, () =>
+        {
+            OpenSubPicker(
+                L.T("settings.audio_language"),
+                "globe",
+                _settings.PreferredAudioLanguage,
+                new[]
+                {
+                    new PickerChoice("Português (Brasil)", "Português (PT-BR)", "pt"),
+                    new PickerChoice("English (United States)", "English (EN)", "en"),
+                    new PickerChoice(L.T("settings.lang_original"), L.T("settings.lang_original_sub"), "orig")
+                },
+                val => UpdateSettings(_settings with { PreferredAudioLanguage = val }));
+        });
+        AddPillRow(L.T("settings.auto_subtitles"), _settings.PreferredSubtitleLanguage == "off" ? L.T("common.disabled") : FormatLang(_settings.PreferredSubtitleLanguage), "globe", showChevron: true, () =>
+        {
+            OpenSubPicker(
+                L.T("settings.auto_subtitles"),
+                "globe",
+                _settings.PreferredSubtitleLanguage,
+                new[]
+                {
+                    new PickerChoice("Português (Brasil)", "Português (PT-BR)", "pt"),
+                    new PickerChoice("English (United States)", "English (EN)", "en"),
+                    new PickerChoice(L.T("common.disabled"), L.T("settings.sub_off_desc"), "off")
+                },
+                val => UpdateSettings(_settings with { PreferredSubtitleLanguage = val }));
+        });
+        AddPillRow(L.T("settings.tmdb_ptbr"), _settings.EnrichMetadataWithTmdbPtBr ? L.T("common.enabled") : L.T("common.disabled"), "globe", showChevron: false, () =>
+            UpdateSettings(_settings with { EnrichMetadataWithTmdbPtBr = !_settings.EnrichMetadataWithTmdbPtBr }));
+
+        AddSectionLabel(L.T("settings.section_subtitles"));
+        AddPillRow(L.T("settings.sub_size"), $"{_settings.SubtitleFontSize} px", "sliders", showChevron: true, () =>
+        {
+            OpenSubPicker(
+                L.T("settings.sub_size"),
+                "sliders",
+                _settings.SubtitleFontSize.ToString(),
+                new[]
+                {
+                    new PickerChoice("Pequeno / Small", "30 px", "30"),
+                    new PickerChoice("Médio / Medium", "36 px", "36"),
+                    new PickerChoice("Grande / Large", "44 px", "44"),
+                    new PickerChoice("Extra Grande / XL", "52 px", "52")
+                },
+                val => { if (int.TryParse(val, out int sz)) UpdateSettings(_settings with { SubtitleFontSize = sz }); });
+        });
+        AddPillRow(L.T("settings.sub_color"), FormatSubColor(_settings.SubtitleColorHex), "sliders", showChevron: true, () =>
+        {
+            OpenSubPicker(
+                L.T("settings.sub_color"),
+                "sliders",
+                _settings.SubtitleColorHex,
+                new[]
+                {
+                    new PickerChoice("Branco / White", "Nuvio TV", "#FFFFFF"),
+                    new PickerChoice("Amarelo / Yellow", "Cinema", "#FFFF00"),
+                    new PickerChoice("Azul Claro / Sky", "Night", "#38BDF8")
+                },
+                val => UpdateSettings(_settings with { SubtitleColorHex = val }));
+        });
+        AddPillRow(L.T("settings.sub_bg"), _settings.SubtitleBackgroundAlpha >= 0.7f ? "72%" : (_settings.SubtitleBackgroundAlpha >= 0.4f ? "48%" : "0%"), "sliders", showChevron: false, () =>
+        {
+            float next = _settings.SubtitleBackgroundAlpha >= 0.7f ? 0.48f : (_settings.SubtitleBackgroundAlpha >= 0.4f ? 0f : 0.72f);
+            UpdateSettings(_settings with { SubtitleBackgroundAlpha = next });
+        });
+        AddPillRow(L.T("settings.sub_bold"), _settings.SubtitleBold ? L.T("common.enabled") : L.T("common.disabled"), "sliders", showChevron: false, () =>
+            UpdateSettings(_settings with { SubtitleBold = !_settings.SubtitleBold }));
+        AddPillRow(L.T("settings.sub_outline"), _settings.SubtitleOutlineEnabled ? L.T("common.enabled") : L.T("common.disabled"), "sliders", showChevron: false, () =>
+            UpdateSettings(_settings with { SubtitleOutlineEnabled = !_settings.SubtitleOutlineEnabled }));
+        AddPillRow(L.T("settings.sub_offset"), $"{_settings.SubtitleBottomOffset}%", "sliders", showChevron: true, () =>
+        {
+            OpenSubPicker(
+                L.T("settings.sub_offset"),
+                "sliders",
+                _settings.SubtitleBottomOffset.ToString(),
+                new[]
+                {
+                    new PickerChoice("5%", "Bottom", "5"),
+                    new PickerChoice("10%", "Medium", "10"),
+                    new PickerChoice("16%", "High", "16")
+                },
+                val => { if (int.TryParse(val, out int off)) UpdateSettings(_settings with { SubtitleBottomOffset = off }); });
+        });
+        AddPillRow(L.T("settings.sub_sdh_filter"), _settings.SubtitleSdhFilter ? L.T("common.enabled") : L.T("common.disabled"), "sliders", showChevron: false, () =>
+            UpdateSettings(_settings with { SubtitleSdhFilter = !_settings.SubtitleSdhFilter }));
+        AddPillRow(L.T("settings.sub_auto_sync"), _settings.SubtitleAutoSyncEnabled ? L.T("common.enabled") : L.T("common.disabled"), "sliders", showChevron: false, () =>
+            UpdateSettings(_settings with { SubtitleAutoSyncEnabled = !_settings.SubtitleAutoSyncEnabled }));
+
+        AddSectionLabel(L.T("settings.section_tracking"));
+        string traktValue = _traktSession?.IsAuthenticated == true
+            ? $"@{_traktSession.Username}"
+            : (_traktConfigured ? "Conectar" : "Sem credenciais");
+        AddPillRow("Trakt", traktValue, "user", showChevron: true, () =>
+        {
+            if (_traktSession?.IsAuthenticated == true)
+            {
+                OpenSubPicker(
+                    $"Trakt (@{_traktSession.Username})",
+                    "user",
+                    _settings.TraktScrobbleEnabled ? "scrobble_on" : "scrobble_off",
+                    new[]
+                    {
+                        new PickerChoice("Sincronizar agora", "Puxar assistidos e watchlist do Trakt", "sync"),
+                        new PickerChoice(_settings.TraktScrobbleEnabled ? "Scrobble automático: Ativado" : "Scrobble automático: Desativado", "Enviar início, pausa e conclusão do player", "toggle_scrobble"),
+                        new PickerChoice("Desconectar Trakt", "Revogar token e sair da conta Trakt", "disconnect")
+                    },
+                    val =>
+                    {
+                        if (val == "sync") TraktSyncRequested?.Invoke();
+                        else if (val == "toggle_scrobble") UpdateSettings(_settings with { TraktScrobbleEnabled = !_settings.TraktScrobbleEnabled });
+                        else if (val == "disconnect") TraktDisconnectRequested?.Invoke();
+                    });
+            }
+            else
+            {
+                TraktConnectRequested?.Invoke();
+            }
+        });
+
+        string simklValue = _simklSession?.IsAuthenticated == true
+            ? $"@{_simklSession.Username}"
+            : (_simklConfigured ? "Conectar" : "Sem credenciais");
+        AddPillRow("Simkl", simklValue, "user", showChevron: true, () =>
+        {
+            if (_simklSession?.IsAuthenticated == true)
+            {
+                OpenSubPicker(
+                    $"Simkl (@{_simklSession.Username})",
+                    "user",
+                    _settings.SimklScrobbleEnabled ? "scrobble_on" : "scrobble_off",
+                    new[]
+                    {
+                        new PickerChoice("Sincronizar agora", "Puxar assistidos e lista do Simkl", "sync"),
+                        new PickerChoice(_settings.SimklScrobbleEnabled ? "Scrobble automático: Ativado" : "Scrobble automático: Desativado", "Enviar início, pausa e conclusão do player", "toggle_scrobble"),
+                        new PickerChoice("Desconectar Simkl", "Remover token salvo do Simkl", "disconnect")
+                    },
+                    val =>
+                    {
+                        if (val == "sync") SimklSyncRequested?.Invoke();
+                        else if (val == "toggle_scrobble") UpdateSettings(_settings with { SimklScrobbleEnabled = !_settings.SimklScrobbleEnabled });
+                        else if (val == "disconnect") SimklDisconnectRequested?.Invoke();
+                    });
+            }
+            else
+            {
+                SimklConnectRequested?.Invoke();
+            }
+        });
+
+        AddSectionLabel(L.T("settings.section_skip"));
+        AddPillRow(L.T("settings.animeskip"), _settings.AnimeSkipEnabled ? L.T("common.enabled") : L.T("common.disabled"), "sliders", showChevron: false, () =>
+            UpdateSettings(_settings with { AnimeSkipEnabled = !_settings.AnimeSkipEnabled }));
+        AddPillRow(L.T("settings.auto_skip_intro"), _settings.AnimeSkipAutoSkipIntro ? L.T("common.enabled") : L.T("common.disabled"), "sliders", showChevron: false, () =>
+            UpdateSettings(_settings with { AnimeSkipAutoSkipIntro = !_settings.AnimeSkipAutoSkipIntro }));
+        bool hasAnimeSkipId = !string.IsNullOrWhiteSpace(_settings.AnimeSkipClientId) || _animeSkipEnvClientConfigured;
+        AddPillRow(L.T("settings.skip_providers"), hasAnimeSkipId ? "IntroDB + AniSkip + Anime-Skip" : "IntroDB + AniSkip", "sliders", showChevron: false, () =>
+            SetStatus(hasAnimeSkipId ? "Anime-Skip Client ID active." : "Set NuvioAnimeSkipClientId in local.tizen.props for Anime-Skip."));
+
+        AddSectionLabel(L.T("settings.section_playback"));
+        AddPillRow(L.T("settings.auto_play"), _settings.AutoPlayBestSource ? L.T("common.enabled") : L.T("common.disabled"), "sliders", showChevron: false, () =>
+            UpdateSettings(_settings with { AutoPlayBestSource = !_settings.AutoPlayBestSource }));
+        AddPillRow(L.T("settings.auto_next"), _settings.AutoNextEpisode ? L.T("common.enabled") : L.T("common.disabled"), "sliders", showChevron: false, () =>
+            UpdateSettings(_settings with { AutoNextEpisode = !_settings.AutoNextEpisode }));
+        string swLabel = !_settings.StillWatchingEnabled ? L.T("common.disabled") : $"{_settings.StillWatchingThreshold} eps";
+        AddPillRow(L.T("settings.still_watching"), swLabel, "sliders", showChevron: true, () =>
+        {
+            OpenSubPicker(
+                L.T("settings.still_watching"),
+                "sliders",
+                _settings.StillWatchingEnabled ? _settings.StillWatchingThreshold.ToString() : "0",
+                new[]
+                {
+                    new PickerChoice(L.T("common.disabled"), "Off", "0"),
+                    new PickerChoice("2 eps", "2", "2"),
+                    new PickerChoice("3 eps", "3", "3"),
+                    new PickerChoice("5 eps", "5", "5")
+                },
+                val =>
+                {
+                    if (val == "0") UpdateSettings(_settings with { StillWatchingEnabled = false });
+                    else if (int.TryParse(val, out int n)) UpdateSettings(_settings with { StillWatchingEnabled = true, StillWatchingThreshold = n });
+                });
+        });
+        AddPillRow(L.T("settings.proxy_mode"), _settings.ForceLocalProxy ? "Proxy" : "Direct HW", "sliders", showChevron: false, () =>
+            UpdateSettings(_settings with { ForceLocalProxy = !_settings.ForceLocalProxy }));
+        AddPillRow(L.T("settings.hide_unsafe"), _settings.HideUnsafeTizenStreams ? L.T("common.enabled") : L.T("common.disabled"), "sliders", showChevron: false, () =>
+            UpdateSettings(_settings with { HideUnsafeTizenStreams = !_settings.HideUnsafeTizenStreams }));
+
+        AddSectionLabel(L.T("settings.section_system"));
+        AddPillRow(L.T("settings.clear_cache"), string.Empty, "gear", showChevron: true, () => ClearCacheRequested?.Invoke());
+        AddPillRow(L.T("settings.diagnostics"), string.Empty, "gear", showChevron: true, () => OpenDiagnosticsRequested?.Invoke());
+
+        for (int i = 0; i < _cards.Count; i++)
+        {
+            _cards[i].LeftFocusableView = null;
+            _cards[i].UpFocusableView = i > 0 ? _cards[i - 1] : _topReturnTarget;
+            _cards[i].DownFocusableView = i + 1 < _cards.Count ? _cards[i + 1] : null;
+        }
+
+        if (keepFocusIndex && prevCardIdx >= 0 && prevCardIdx < _cards.Count)
+        {
+            FocusManager.Instance.SetCurrentFocusView(_cards[prevCardIdx]);
+        }
+    }
+
+    private void OpenSubPicker(string title, string iconKey, string currentValue, IReadOnlyList<PickerChoice> choices, Action<string> onSelect)
+    {
+        _returnRowIndex = Math.Max(0, _cards.IndexOf(FocusManager.Instance.GetCurrentFocusView() as NuvioFocusableCard ?? _cards[0]));
+        _inSubPicker = true;
+        _subPickerTitle.Text = title;
+        _subPickerIcon.ResourceUrl = EnsureOutlineIconSvg(iconKey);
+        _subPickerList.ClearEntries();
+        _subPickerCards.Clear();
+
+        int selectedIdx = 0;
+        for (int i = 0; i < choices.Count; i++)
+        {
+            var choice = choices[i];
+            bool isSelected = string.Equals(choice.Value, currentValue, StringComparison.OrdinalIgnoreCase);
+            if (isSelected) selectedIdx = i;
+
+            var holder = new View
+            {
+                Size = new Size(940, 114),
+                BackgroundColor = Color.Transparent
+            };
+            var card = new NuvioFocusableCard(
+                width: 820f, height: 92f,
+                normalBackground: NuvioThemeTokens.FromHex("#737690", 0.56f),
+                focusedBackground: NuvioThemeTokens.FromHex("#F2F2F7"),
+                focusRingColor: Color.Transparent,
+                cornerRadius: 22f, focusedScale: 1.04f, borderless: true, enableDepthShadow: true)
+            {
+                Position = new Position(48, 11)
+            };
+            holder.Add(card);
+
+            var titleLbl = new TextLabel
+            {
+                Position = new Position(28, 16),
+                Size = new Size(680, 32),
+                Text = choice.Title,
+                FontFamily = NuvioThemeTokens.PrimaryFontFamily,
+                PixelSize = 24f,
+                TextColor = Color.White,
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            NuvioUiComponents.ApplyFontWeight(titleLbl, "semibold");
+            card.Add(titleLbl);
+
+            var subLbl = new TextLabel
+            {
+                Position = new Position(28, 50),
+                Size = new Size(680, 26),
+                Text = choice.Subtitle,
+                FontFamily = NuvioThemeTokens.PrimaryFontFamily,
+                PixelSize = 18f,
+                TextColor = new Color(1f, 1f, 1f, 0.72f),
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            card.Add(subLbl);
+
+            TextLabel? checkLbl = null;
+            if (isSelected)
+            {
+                checkLbl = new TextLabel
+                {
+                    Position = new Position(744, 0),
+                    Size = new Size(52, 92),
+                    Text = "✓",
+                    FontFamily = NuvioThemeTokens.PrimaryFontFamily,
+                    PixelSize = 28f,
+                    TextColor = Color.White,
+                    HorizontalAlignment = HorizontalAlignment.Center,
+                    VerticalAlignment = VerticalAlignment.Center
+                };
+                NuvioUiComponents.ApplyFontWeight(checkLbl, "bold");
+                card.Add(checkLbl);
+            }
+
+            card.FocusGained += (_, _) =>
+            {
+                holder.RaiseToTop();
+                titleLbl.TextColor = NuvioThemeTokens.FromHex("#1C1C1E");
+                subLbl.TextColor = NuvioThemeTokens.FromHex("#48484A");
+                if (checkLbl is not null) checkLbl.TextColor = NuvioThemeTokens.FromHex("#1C1C1E");
+            };
+            card.FocusLost += (_, _) =>
+            {
+                titleLbl.TextColor = Color.White;
+                subLbl.TextColor = new Color(1f, 1f, 1f, 0.72f);
+                if (checkLbl is not null) checkLbl.TextColor = Color.White;
+            };
+
+            string val = choice.Value;
+            card.Activated += (_, _) =>
+            {
+                CloseSubPicker();
+                onSelect(val);
+            };
+
+            _subPickerCards.Add(card);
+            _subPickerList.AddEntry(holder, 114f, card);
+        }
+
+        for (int i = 0; i < _subPickerCards.Count; i++)
+        {
+            _subPickerCards[i].UpFocusableView = i > 0 ? _subPickerCards[i - 1] : _subPickerCards[i];
+            _subPickerCards[i].DownFocusableView = i + 1 < _subPickerCards.Count ? _subPickerCards[i + 1] : _subPickerCards[i];
+            _subPickerCards[i].LeftFocusableView = _subPickerCards[i];
+            _subPickerCards[i].RightFocusableView = _subPickerCards[i];
+        }
+
+        _mainContainer.Hide();
+        _subPickerContainer.Show();
+        if (_subPickerCards.Count > 0)
+        {
+            FocusManager.Instance.SetCurrentFocusView(_subPickerCards[selectedIdx]);
+        }
+    }
+
+    private void CloseSubPicker()
+    {
+        _inSubPicker = false;
+        _subPickerContainer.Hide();
+        _mainContainer.Show();
+        if (_cards.Count > 0)
+        {
+            FocusManager.Instance.SetCurrentFocusView(_cards[Math.Clamp(_returnRowIndex, 0, _cards.Count - 1)]);
+        }
+    }
+
+    private void UpdateSettings(AppUserSettings next)
+    {
+        _settings = next;
+        SettingsChanged?.Invoke(next);
+        _statusToast.Text = "Ajuste salvo";
+        RebuildRows(keepFocusIndex: true);
+    }
+
+    private void AddSectionLabel(string text)
+    {
+        var lbl = new TextLabel
+        {
+            Position = new Position(72, 16),
+            Size = new Size(800, 30),
+            Text = text,
+            FontFamily = NuvioThemeTokens.PrimaryFontFamily,
+            PixelSize = 18f,
+            TextColor = new Color(1f, 1f, 1f, 0.72f),
+            VerticalAlignment = VerticalAlignment.Bottom
+        };
+        NuvioUiComponents.ApplyFontWeight(lbl, "semibold");
+        var host = new View
+        {
+            Size = new Size(940, 48),
+            BackgroundColor = Color.Transparent
+        };
+        host.Add(lbl);
+        _list.AddEntry(host, 48f);
+    }
+
+    private void AddPillRow(string title, string value, string iconKey, bool showChevron, Action onActivated)
+    {
+        var holder = new View
+        {
+            Size = new Size(940, 84),
+            BackgroundColor = Color.Transparent
+        };
+        var card = new NuvioFocusableCard(
+            width: 820f, height: 64f,
+            normalBackground: NuvioThemeTokens.FromHex("#737690", 0.56f),
+            focusedBackground: NuvioThemeTokens.FromHex("#F2F2F7"),
+            focusRingColor: Color.Transparent,
+            cornerRadius: 32f, focusedScale: 1.04f, borderless: true, enableDepthShadow: true)
+        {
+            Position = new Position(48, 10)
+        };
+        holder.Add(card);
+
+        var titleLbl = new TextLabel
+        {
+            Position = new Position(28, 0),
+            Size = new Size(468, 64),
+            Text = title,
+            FontFamily = NuvioThemeTokens.PrimaryFontFamily,
+            PixelSize = 22f,
+            TextColor = Color.White,
+            VerticalAlignment = VerticalAlignment.Center,
+            Ellipsis = true
+        };
+        NuvioUiComponents.ApplyFontWeight(titleLbl, "semibold");
+        card.Add(titleLbl);
+
+        var valLbl = new TextLabel
+        {
+            Position = new Position(500, 0),
+            Size = new Size(showChevron ? 260 : 292, 64),
+            Text = value,
+            FontFamily = NuvioThemeTokens.PrimaryFontFamily,
+            PixelSize = 21f,
+            TextColor = new Color(1f, 1f, 1f, 0.78f),
+            HorizontalAlignment = HorizontalAlignment.End,
+            VerticalAlignment = VerticalAlignment.Center,
+            Ellipsis = true
+        };
+        card.Add(valLbl);
+
+        TextLabel? chevLbl = null;
+        if (showChevron)
+        {
+            chevLbl = new TextLabel
+            {
+                Position = new Position(768, 0),
+                Size = new Size(34, 64),
+                Text = "›",
+                FontFamily = NuvioThemeTokens.PrimaryFontFamily,
+                PixelSize = 28f,
+                TextColor = new Color(1f, 1f, 1f, 0.75f),
+                HorizontalAlignment = HorizontalAlignment.Center,
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            card.Add(chevLbl);
+        }
+
+        int myIndex = _cards.Count;
+        card.FocusGained += (_, _) =>
+        {
+            _returnRowIndex = myIndex;
+            holder.RaiseToTop();
+            SetLeftIcon(iconKey);
+            titleLbl.TextColor = NuvioThemeTokens.FromHex("#1C1C1E");
+            valLbl.TextColor = NuvioThemeTokens.FromHex("#48484A");
+            if (chevLbl is not null) chevLbl.TextColor = NuvioThemeTokens.FromHex("#48484A");
+        };
+        card.FocusLost += (_, _) =>
+        {
+            titleLbl.TextColor = Color.White;
+            valLbl.TextColor = new Color(1f, 1f, 1f, 0.78f);
+            if (chevLbl is not null) chevLbl.TextColor = new Color(1f, 1f, 1f, 0.75f);
+        };
+        card.Activated += (_, _) => onActivated();
+        _cards.Add(card);
+        _list.AddEntry(holder, 84f, card);
+    }
+
+    private void SetLeftIcon(string key)
+    {
+        try
+        {
+            _leftIcon.ResourceUrl = EnsureOutlineIconSvg(key);
+        }
+        catch { /* ignore */ }
+    }
+
+    private static string EnsureOutlineIconSvg(string key)
+    {
+        var path = System.IO.Path.Combine(System.IO.Path.GetTempPath(), $"nuvio_tvos_settings_{key}.svg");
+        if (System.IO.File.Exists(path)) return path;
+
+        string body = key switch
+        {
+            "user" =>
+                "<circle cx='120' cy='84' r='38' fill='none' stroke='#B8BCD8' stroke-width='9'/>" +
+                "<path d='M48 196 C48 152 80 132 120 132 C160 132 192 152 192 196' fill='none' stroke='#B8BCD8' stroke-width='9' stroke-linecap='round'/>" +
+                "<circle cx='120' cy='120' r='104' fill='none' stroke='#B8BCD8' stroke-width='9'/>",
+            "sliders" =>
+                "<line x1='36' y1='72' x2='204' y2='72' stroke='#B8BCD8' stroke-width='9' stroke-linecap='round'/>" +
+                "<circle cx='92' cy='72' r='18' fill='#4A4C5F' stroke='#B8BCD8' stroke-width='9'/>" +
+                "<line x1='36' y1='120' x2='204' y2='120' stroke='#B8BCD8' stroke-width='9' stroke-linecap='round'/>" +
+                "<circle cx='156' cy='120' r='18' fill='#4A4C5F' stroke='#B8BCD8' stroke-width='9'/>" +
+                "<line x1='36' y1='168' x2='204' y2='168' stroke='#B8BCD8' stroke-width='9' stroke-linecap='round'/>" +
+                "<circle cx='108' cy='168' r='18' fill='#4A4C5F' stroke='#B8BCD8' stroke-width='9'/>",
+            "puzzle" =>
+                "<rect x='40' y='40' width='68' height='68' rx='16' fill='none' stroke='#B8BCD8' stroke-width='9'/>" +
+                "<rect x='132' y='40' width='68' height='68' rx='16' fill='none' stroke='#B8BCD8' stroke-width='9'/>" +
+                "<rect x='40' y='132' width='68' height='68' rx='16' fill='none' stroke='#B8BCD8' stroke-width='9'/>" +
+                "<rect x='132' y='132' width='68' height='68' rx='16' fill='none' stroke='#B8BCD8' stroke-width='9'/>",
+            "gear" =>
+                "<circle cx='120' cy='120' r='36' fill='none' stroke='#B8BCD8' stroke-width='9'/>" +
+                "<circle cx='120' cy='120' r='78' fill='none' stroke='#B8BCD8' stroke-width='9' stroke-dasharray='26 16'/>",
+            _ => // Nuvio TV Globe outline (exact match to Photos 5 & 6)
+                "<circle cx='120' cy='120' r='98' fill='none' stroke='#B8BCD8' stroke-width='9'/>" +
+                "<ellipse cx='120' cy='120' rx='46' ry='98' fill='none' stroke='#B8BCD8' stroke-width='9'/>" +
+                "<line x1='22' y1='120' x2='218' y2='120' stroke='#B8BCD8' stroke-width='9'/>" +
+                "<path d='M36 74 Q120 98 204 74' fill='none' stroke='#B8BCD8' stroke-width='9'/>" +
+                "<path d='M36 166 Q120 142 204 166' fill='none' stroke='#B8BCD8' stroke-width='9'/>"
+        };
+
+        string svg = $"<svg xmlns='http://www.w3.org/2000/svg' width='240' height='240' viewBox='0 0 240 240'>{body}</svg>";
+        System.IO.File.WriteAllText(path, svg);
+        return path;
+    }
+
+    private static string FormatLang(string code) => code switch
+    {
+        "pt" => "Português (Brasil)",
+        "en" => "English (US)",
+        _ => "Original"
+    };
+
+    private static string FormatSubColor(string hex) => hex switch
+    {
+        "#FFFF00" => "Amarelo",
+        "#38BDF8" => "Azul Claro",
+        _ => "Branco"
+    };
+
+    private static string FormatAccent(string accent) => accent switch
+    {
+        "crimson" => "Crimson",
+        "emerald" => "Emerald",
+        "violet" => "Violet",
+        _ => "Ocean"
+    };
+}

@@ -1,0 +1,401 @@
+using Nuvio.Tizen.Poc.Theme;
+using Tizen.NUI;
+using Tizen.NUI.BaseComponents;
+
+namespace Nuvio.Tizen.Poc.UI;
+
+/// <summary>
+/// Universal Nuvio TV (tvOS 18 Liquid Glass) UI Components & Typography Module:
+/// - Monochrome SVG icon loader (pure #FFFFFF SVGs tinted cleanly to White or Black)
+/// - Inter variable font weight helper (bold / semibold / medium / regular)
+/// - Exact Photo 1 Hero buttons: Primary White/Glass Pill, Centered Circular Icon (+ / i), Bare Floating Chevron (›)
+/// - Exact Photos 2 & 3 Section Headers and continuous Nuvio TV card radii (18px)
+/// </summary>
+public static class NuvioUiComponents
+{
+    public const float CardCornerRadius = 18f;
+
+    private static string? _iconsDir;
+    public static string IconsDir =>
+        _iconsDir ??= System.IO.Path.Combine(global::Tizen.Applications.Application.Current.DirectoryInfo.Resource, "icons");
+
+    public static string IconPath(string fileName) => System.IO.Path.Combine(IconsDir, fileName);
+
+    /// <summary>
+    /// Applies real GPU-rounded corners directly onto a DALi View or ImageView (since parent ClipToBoundingBox
+    /// clips only to a sharp rectangle and does NOT round child ImageViews), plus continuous Nuvio squircle corners
+    /// on Tizen 10+ (via reflection so Tizen 9 API 12 remains 100% compatible).
+    /// </summary>
+    public static void ApplyRoundedCorners(View view, float radius = CardCornerRadius)
+    {
+        view.CornerRadiusPolicy = VisualTransformPolicyType.Absolute;
+        view.CornerRadius = NuvioThemeTokens.UniformRadius(radius);
+        TryApplySquircle(view, 0.55f);
+    }
+
+    public static void ApplyTopRoundedCorners(View view, float radius = CardCornerRadius)
+    {
+        view.CornerRadiusPolicy = VisualTransformPolicyType.Absolute;
+        view.CornerRadius = NuvioThemeTokens.TopRadius(radius);
+        TryApplySquircle(view, 0.55f);
+    }
+
+    public static void ApplyBottomRoundedCorners(View view, float radius = CardCornerRadius)
+    {
+        view.CornerRadiusPolicy = VisualTransformPolicyType.Absolute;
+        view.CornerRadius = NuvioThemeTokens.BottomRadius(radius);
+        TryApplySquircle(view, 0.55f);
+    }
+
+    public static void ApplyDepthShadow(View view, float blurRadius = 38f, float opacity = 0.52f, float offsetY = 20f, float extents = -4f)
+    {
+        try
+        {
+            view.BoxShadow = new Shadow(
+                blurRadius,
+                NuvioThemeTokens.FromHex("#000000", opacity),
+                new Vector2(0f, offsetY),
+                new Vector2(extents, extents));
+        }
+        catch
+        {
+            // Safe fallback if platform ignores BoxShadow.
+        }
+    }
+
+    private static void TryApplySquircle(View view, float squareness)
+    {
+        try
+        {
+            var prop = view.GetType().GetProperty("CornerSquareness");
+            if (prop is not null && prop.CanWrite && prop.PropertyType == typeof(Vector4))
+            {
+                prop.SetValue(view, new Vector4(squareness, squareness, squareness, squareness));
+            }
+        }
+        catch
+        {
+            // Standard circular corners on Tizen 9 (API 12).
+        }
+    }
+
+    public static void ApplyFontWeight(TextLabel label, string weight)
+    {
+        try
+        {
+            var style = new PropertyMap();
+            style.Add("weight", new PropertyValue(weight));
+            label.FontStyle = style;
+        }
+        catch
+        {
+            // Ignore if platform font weight map is unsupported.
+        }
+    }
+
+    public static ImageView CreateMonochromeIcon(string iconFileName, float x, float y, float size, Color tint)
+    {
+        return new ImageView
+        {
+            Position = new Position(x, y),
+            Size = new Size(size, size),
+            ResourceUrl = IconPath(iconFileName),
+            FittingMode = FittingModeType.ShrinkToFit,
+            Color = tint
+        };
+    }
+
+    public static readonly Color SectionHeaderFocusedColor = Color.White;
+    public static readonly Color SectionHeaderUnfocusedColor = new Color(1f, 1f, 1f, 0.54f);
+    public static readonly Color CardSecondaryFocusedColor = Color.White;
+    public static readonly Color CardSecondaryUnfocusedColor = new Color(1f, 1f, 1f, 0.64f);
+
+    public static TextLabel CreateSectionHeader(string text, float x = 68f, float y = 2f, float width = 1400f, float pixelSize = 33f)
+    {
+        var lbl = new TextLabel
+        {
+            Position = new Position(x, y),
+            Size = new Size(width, 44f),
+            Text = text,
+            FontFamily = NuvioThemeTokens.PrimaryFontFamily,
+            PixelSize = pixelSize,
+            TextColor = SectionHeaderUnfocusedColor,
+            VerticalAlignment = VerticalAlignment.Center,
+            Ellipsis = true
+        };
+        ApplyFontWeight(lbl, "bold");
+        return lbl;
+    }
+
+    public static void AnimateSectionHeaderFocus(
+        TextLabel header,
+        bool isFocused,
+        float unfocusedY,
+        float focusedY,
+        ref Animation? anim)
+    {
+        header.TextColor = isFocused ? SectionHeaderFocusedColor : SectionHeaderUnfocusedColor;
+        float targetY = isFocused ? focusedY : unfocusedY;
+        try
+        {
+            if (anim is null)
+            {
+                anim = new Animation(210)
+                {
+                    DefaultAlphaFunction = new AlphaFunction(new Vector2(0.22f, 1.0f), new Vector2(0.36f, 1.0f))
+                };
+            }
+            else
+            {
+                anim.Stop();
+                anim.Clear();
+            }
+            anim.AnimateTo(header, "PositionY", targetY);
+            anim.Play();
+        }
+        catch
+        {
+            header.PositionY = targetY;
+        }
+    }
+
+    /// <summary>
+    /// Nuvio TV Primary Pill Button (Photo 1: [▶ Reproduzir]):
+    /// - Focused: pure WHITE background, BLACK play triangle SVG + BLACK SemiBold text
+    /// - Unfocused: frosted dark glass background, WHITE icon + WHITE text, zero stray border
+    /// </summary>
+    public static NuvioFocusableCard CreatePrimaryPillButton(
+        float x,
+        float y,
+        float width,
+        float height,
+        string text,
+        string? leadingIconFile,
+        out TextLabel labelOut,
+        out ImageView? iconOut)
+    {
+        var btn = new NuvioFocusableCard(
+            width: width,
+            height: height,
+            normalBackground: NuvioThemeTokens.FromHex("#1C1C1E", 0.80f),
+            focusedBackground: NuvioThemeTokens.Accent,
+            focusRingColor: Color.Transparent,
+            cornerRadius: height / 2f,
+            focusedScale: 1.06f,
+            borderless: true,
+            enableDepthShadow: true)
+        {
+            Position = new Position(x, y)
+        };
+        // 60 FPS optimization: translucent charcoal glass (0 FBO blur passes per button!)
+
+        ImageView? icon = null;
+        float textX = 0f;
+        float textW = width;
+        if (!string.IsNullOrWhiteSpace(leadingIconFile))
+        {
+            const float iconSize = 24f;
+            const float gap = 8f;
+            float estTextW = EstimateBoldTextWidth(text, 24f);
+            float maxContentW = width - 28f;
+            float contentW = Math.Min(maxContentW, iconSize + gap + estTextW);
+            // Compensate ic_nuvio_play.svg internal left whitespace (~4px) so [▶ Text] is optically centered
+            float iconX = Math.Max(14f, (width - contentW) / 2f - 4f);
+            icon = CreateMonochromeIcon(leadingIconFile!, iconX, (height - iconSize) / 2f, iconSize, Color.White);
+            btn.Add(icon);
+            textX = iconX + iconSize + gap;
+            textW = Math.Max(40f, width - textX - 12f);
+        }
+
+        var lbl = new TextLabel
+        {
+            Position = new Position(textX, 0f),
+            Size = new Size(textW, height),
+            Text = text,
+            FontFamily = NuvioThemeTokens.PrimaryFontFamily,
+            PixelSize = 24f,
+            TextColor = Color.White,
+            HorizontalAlignment = string.IsNullOrWhiteSpace(leadingIconFile) ? HorizontalAlignment.Center : HorizontalAlignment.Begin,
+            VerticalAlignment = VerticalAlignment.Center,
+            Ellipsis = true
+        };
+        ApplyFontWeight(lbl, "bold");
+        btn.Add(lbl);
+
+        btn.FocusGained += (_, _) =>
+        {
+            lbl.TextColor = Color.Black;
+            if (icon is not null) icon.Color = Color.Black;
+        };
+        btn.FocusLost += (_, _) =>
+        {
+            lbl.TextColor = Color.White;
+            if (icon is not null) icon.Color = Color.White;
+        };
+
+        labelOut = lbl;
+        iconOut = icon;
+        return btn;
+    }
+
+    public static float EstimateBoldTextWidth(string? text, float pixelSize)
+    {
+        if (string.IsNullOrEmpty(text)) return 0f;
+        float units = 0f;
+        foreach (char ch in text)
+        {
+            units += ch switch
+            {
+                ' ' => 0.30f,
+                '·' or 'i' or 'l' or 'I' or 'í' or 'Í' or '!' or '.' or ',' or ':' or ';' or '|' => 0.34f,
+                'f' or 'j' or 'r' or 't' or '/' => 0.42f,
+                '★' => 0.90f,
+                'm' or 'w' or 'M' or 'W' => 0.86f,
+                _ when char.IsUpper(ch) => 0.70f,
+                _ when char.IsDigit(ch) => 0.62f,
+                _ => 0.58f
+            };
+        }
+        return units * pixelSize;
+    }
+
+    public static View CreateAgeRatingBadge(string certification, float x, float y, float height = 26f)
+    {
+        var label = certification.Trim().ToUpperInvariant();
+        if (label.StartsWith("A") && label.Length >= 2 && char.IsDigit(label[1]))
+        {
+            label = label[1..];
+        }
+        var bg = label switch
+        {
+            "L" or "AL" or "G" or "TV-G" or "TV-Y" => NuvioThemeTokens.FromHex("#199E3D"),
+            "10" => NuvioThemeTokens.FromHex("#1D9BF0"),
+            "12" or "PG" or "TV-PG" => NuvioThemeTokens.FromHex("#F5C518"),
+            "14" or "PG-13" or "TV-14" => NuvioThemeTokens.FromHex("#F57C00"),
+            "16" => NuvioThemeTokens.FromHex("#E53935"),
+            "18" or "R" or "TV-MA" or "NC-17" => NuvioThemeTokens.FromHex("#141416"),
+            _ => NuvioThemeTokens.FromHex("#3A3A3C")
+        };
+        bool darkText = label is "12" or "PG" or "TV-PG";
+        float w = Math.Max(height + 4f, label.Length * 11f + 14f);
+        var chip = new View
+        {
+            Position = new Position(x, y),
+            Size = new Size(w, height),
+            BackgroundColor = bg,
+            CornerRadius = NuvioThemeTokens.UniformRadius(6f),
+            CornerRadiusPolicy = VisualTransformPolicyType.Absolute,
+            BorderlineWidth = label is "18" or "R" or "TV-MA" or "NC-17" ? 1.2f : 0f,
+            BorderlineColor = new Color(1f, 1f, 1f, 0.55f)
+        };
+        var txt = new TextLabel
+        {
+            Size = new Size(w, height),
+            Text = label,
+            FontFamily = NuvioThemeTokens.PrimaryFontFamily,
+            PixelSize = 15f,
+            TextColor = darkText ? Color.Black : Color.White,
+            HorizontalAlignment = HorizontalAlignment.Center,
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        ApplyFontWeight(txt, "bold");
+        chip.Add(txt);
+        return chip;
+    }
+
+    /// <summary>
+    /// Nuvio TV Circular Action Button (Photo 1: centered bold [+] or [ⓘ]):
+    /// - Dead-center monochrome SVG (30x30 inside 64x64 circle)
+    /// - Subtle inner glass rim when unfocused (hides cleanly on focus — zero stray border bug)
+    /// - Pure WHITE with BLACK icon on focus
+    /// </summary>
+    public static NuvioFocusableCard CreateCircularIconButton(
+        float x,
+        float y,
+        string iconFile,
+        out ImageView iconOut,
+        float diameter = 64f,
+        float iconSize = 30f)
+    {
+        var btn = new NuvioFocusableCard(
+            width: diameter,
+            height: diameter,
+            normalBackground: NuvioThemeTokens.FromHex("#1C1C1E", 0.76f),
+            focusedBackground: NuvioThemeTokens.Accent,
+            focusRingColor: Color.Transparent,
+            cornerRadius: diameter / 2f,
+            focusedScale: 1.09f,
+            borderless: true,
+            enableDepthShadow: true)
+        {
+            Position = new Position(x, y)
+        };
+        // 60 FPS optimization: translucent charcoal glass (0 FBO blur passes per button!)
+
+        var subtleRim = new View
+        {
+            Position = new Position(0, 0),
+            Size = new Size(diameter, diameter),
+            BackgroundColor = Color.Transparent,
+            CornerRadius = NuvioThemeTokens.UniformRadius(diameter / 2f),
+            CornerRadiusPolicy = VisualTransformPolicyType.Absolute,
+            BorderlineWidth = 1.2f,
+            BorderlineColor = NuvioThemeTokens.Border
+        };
+        btn.Add(subtleRim);
+
+        float offset = (diameter - iconSize) / 2f;
+        var icon = CreateMonochromeIcon(iconFile, offset, offset, iconSize, Color.White);
+        btn.Add(icon);
+
+        btn.FocusGained += (_, _) =>
+        {
+            subtleRim.Hide();
+            icon.Color = Color.Black;
+        };
+        btn.FocusLost += (_, _) =>
+        {
+            subtleRim.Show();
+            icon.Color = Color.White;
+        };
+
+        iconOut = icon;
+        return btn;
+    }
+
+    /// <summary>
+    /// Nuvio TV Bare Floating Chevron Button (Photo 1: › with NOTHING around it when unfocused;
+    /// circular frosted highlight appears ONLY when focused!).
+    /// </summary>
+    public static NuvioFocusableCard CreateBareChevronButton(
+        float x,
+        float y,
+        string iconFile,
+        out ImageView iconOut,
+        float diameter = 60f,
+        float iconSize = 28f)
+    {
+        var btn = new NuvioFocusableCard(
+            width: diameter,
+            height: diameter,
+            normalBackground: Color.Transparent,
+            focusedBackground: Color.White,
+            focusRingColor: Color.Transparent,
+            cornerRadius: diameter / 2f,
+            focusedScale: 1.10f,
+            borderless: true)
+        {
+            Position = new Position(x, y)
+        };
+
+        float offset = (diameter - iconSize) / 2f;
+        var icon = CreateMonochromeIcon(iconFile, offset, offset, iconSize, new Color(1f, 1f, 1f, 0.90f));
+        btn.Add(icon);
+
+        btn.FocusGained += (_, _) => icon.Color = Color.Black;
+        btn.FocusLost += (_, _) => icon.Color = new Color(1f, 1f, 1f, 0.90f);
+
+        iconOut = icon;
+        return btn;
+    }
+}

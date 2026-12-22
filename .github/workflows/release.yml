@@ -1,0 +1,114 @@
+name: Build & Release Tizen TPK
+
+on:
+  push:
+    branches:
+      - main
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      create_release:
+        description: "Publish a GitHub Release with the built .tpk"
+        required: false
+        type: boolean
+        default: false
+      release_tag:
+        description: "Release tag (e.g. v0.0.1, used when create_release is true)"
+        required: false
+        type: string
+        default: "v0.0.1"
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-test:
+    name: Test Core & Build Tizen .tpk
+    runs-on: self-hosted
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6
+        with:
+          clean: true
+
+      - name: Use VM .NET 8 SDK & verify Tizen workload
+        run: |
+          if [ -d "$HOME/.dotnet" ]; then
+            echo "$HOME/.dotnet" >> "$GITHUB_PATH"
+            echo "$HOME/.dotnet/tools" >> "$GITHUB_PATH"
+            export PATH="$HOME/.dotnet:$HOME/.dotnet/tools:$PATH"
+          fi
+          dotnet --version
+          dotnet workload list | grep -q "tizen" || dotnet workload install tizen --skip-sign-check
+
+      - name: Generate optional local.tizen.props from repository secrets
+        env:
+          NUVIO_SUPABASE_URL: ${{ secrets.NUVIO_SUPABASE_URL }}
+          NUVIO_SUPABASE_ANON_KEY: ${{ secrets.NUVIO_SUPABASE_ANON_KEY }}
+          NUVIO_TMDB_API_KEY: ${{ secrets.NUVIO_TMDB_API_KEY }}
+          NUVIO_TRAKT_CLIENT_ID: ${{ secrets.NUVIO_TRAKT_CLIENT_ID }}
+          NUVIO_TRAKT_CLIENT_SECRET: ${{ secrets.NUVIO_TRAKT_CLIENT_SECRET }}
+          NUVIO_SIMKL_CLIENT_ID: ${{ secrets.NUVIO_SIMKL_CLIENT_ID }}
+          NUVIO_SIMKL_CLIENT_SECRET: ${{ secrets.NUVIO_SIMKL_CLIENT_SECRET }}
+          NUVIO_ANIMESKIP_CLIENT_ID: ${{ secrets.NUVIO_ANIMESKIP_CLIENT_ID }}
+        run: |
+          python3 - << 'PY'
+          import os
+          from xml.sax.saxutils import escape
+
+          mapping = [
+              ("NuvioSupabaseUrl", "NUVIO_SUPABASE_URL"),
+              ("NuvioSupabaseAnonKey", "NUVIO_SUPABASE_ANON_KEY"),
+              ("NuvioTmdbApiKey", "NUVIO_TMDB_API_KEY"),
+              ("NuvioTraktClientId", "NUVIO_TRAKT_CLIENT_ID"),
+              ("NuvioTraktClientSecret", "NUVIO_TRAKT_CLIENT_SECRET"),
+              ("NuvioSimklClientId", "NUVIO_SIMKL_CLIENT_ID"),
+              ("NuvioSimklClientSecret", "NUVIO_SIMKL_CLIENT_SECRET"),
+              ("NuvioAnimeSkipClientId", "NUVIO_ANIMESKIP_CLIENT_ID"),
+          ]
+
+          lines = ["<Project>", "  <PropertyGroup>"]
+          for prop, env_name in mapping:
+              val = (os.environ.get(env_name) or "").strip()
+              lines.append(f"    <{prop}>{escape(val)}</{prop}>")
+              status = f"configured (len={len(val)})" if val else "empty"
+              print(f"  {env_name}: {status}")
+          lines.extend(["  </PropertyGroup>", "</Project>", ""])
+
+          with open("local.tizen.props", "w", encoding="utf-8") as f:
+              f.write("\n".join(lines))
+          PY
+
+      - name: Run unit tests (Nuvio.Tizen.Core.Tests)
+        run: dotnet test NuvioTizen.sln -c Release --nologo
+
+      - name: Build Tizen 9/10 Release .tpk
+        run: |
+          rm -f src/Nuvio.Tizen.Poc/bin/Release/net6.0-tizen9.0/com.nuvio.tv.tizen-*.tpk
+          rm -f src/Nuvio.Tizen.Poc/obj/Release/net6.0-tizen9.0/NuvioBuildConfig.g.cs
+          dotnet build src/Nuvio.Tizen.Poc/Nuvio.Tizen.Poc.csproj -c Release --nologo
+
+      - name: Collect .tpk and SHA-256 checksum
+        run: |
+          rm -rf release-assets
+          mkdir -p release-assets
+          cp src/Nuvio.Tizen.Poc/bin/Release/net6.0-tizen9.0/com.nuvio.tv.tizen-*.tpk release-assets/
+          (cd release-assets && sha256sum com.nuvio.tv.tizen-*.tpk > SHA256SUMS.txt)
+          ls -lh release-assets/
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.create_release == true)
+        uses: softprops/action-gh-release@v3
+        with:
+          tag_name: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || inputs.release_tag }}
+          name: Nuvio TV Samsung Tizen ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || inputs.release_tag }}
+          generate_release_notes: true
+          files: |
+            release-assets/*.tpk
+            release-assets/SHA256SUMS.txt
+
+      - name: Cleanup temporary secrets file
+        if: always()
+        run: rm -f local.tizen.props
