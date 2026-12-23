@@ -81,6 +81,18 @@ public sealed class NuvioScrollRow : View
             _items[idx - 1].RightFocusableView = item;
             item.LeftFocusableView = _items[idx - 1];
         }
+        // Trava o foco no último item da fileira para nunca pular para outro catálogo ao apertar Direita no final
+        item.RightFocusableView = item;
+        item.KeyEvent += (_, e) =>
+        {
+            if (e.Key.State == Key.StateType.Down &&
+                string.Equals(e.Key.KeyPressedName, "Right", StringComparison.OrdinalIgnoreCase) &&
+                idx == _items.Count - 1)
+            {
+                return true;
+            }
+            return false;
+        };
 
         item.FocusGained += (_, _) => OnItemFocused(idx);
     }
@@ -98,7 +110,7 @@ public sealed class NuvioScrollRow : View
         foreach (var item in _items)
         {
             item.UpFocusableView = upTarget;
-            item.DownFocusableView = downTarget;
+            item.DownFocusableView = downTarget ?? item;
         }
     }
 
@@ -180,6 +192,7 @@ public sealed class NuvioVerticalList : View
     public int Count => _entries.Count;
     public float DefaultTopPadding { get; set; } = 24f;
     public float FirstRowTopPadding { get; set; } = 24f;
+    public bool CenterFocusedRow { get; set; }
 
     public NuvioVerticalList(float width, float height, float gap = 14f)
     {
@@ -238,7 +251,11 @@ public sealed class NuvioVerticalList : View
         // Lift active row above neighboring rows so its Nuvio TV drop shadow never draws under the next section!
         entry.View.RaiseToTop();
 
-        float effectivePad = topPadding ?? (index == 0 ? FirstRowTopPadding : DefaultTopPadding);
+        float effectivePad = topPadding ?? (index == 0
+            ? FirstRowTopPadding
+            : (CenterFocusedRow
+                ? Math.Max(24f, (SizeHeight - entry.Height) * 0.5f)
+                : DefaultTopPadding));
         float totalHeight = _nextY;
         float maxScroll = Math.Max(0f, totalHeight - SizeHeight);
         float desiredTop = Math.Max(0f, entry.TopY - effectivePad);

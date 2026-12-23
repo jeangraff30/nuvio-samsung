@@ -5,6 +5,7 @@ using Xunit;
 
 namespace Nuvio.Tizen.Core.Tests;
 
+[Collection("Localization")]
 public sealed class ParentalGuideClientTests
 {
     [Fact]

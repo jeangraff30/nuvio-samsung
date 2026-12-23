@@ -141,6 +141,12 @@ public sealed partial class PocMainShell
             return true;
         }
 
+        // Na Home rolada abaixo do destaque: Voltar retorna suavemente ao topo (Destaque)
+        if (_homeView.ScrollBackToTopIfScrolled())
+        {
+            return true;
+        }
+
         // On Home (with sidebar closed): open frosted-glass Nuvio TV exit dialog
         _focusBeforeExitDialog = FocusManager.Instance.GetCurrentFocusView();
         _homeView.SetAutoRotatePaused(true);

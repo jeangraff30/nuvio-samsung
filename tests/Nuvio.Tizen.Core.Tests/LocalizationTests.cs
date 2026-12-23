@@ -4,6 +4,7 @@ using Xunit;
 
 namespace Nuvio.Tizen.Core.Tests;
 
+[Collection("Localization")]
 public sealed class LocalizationTests
 {
     private static readonly Regex PlaceholderRegex = new(@"\{\d+\}", RegexOptions.Compiled);

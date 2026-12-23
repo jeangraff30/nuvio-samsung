@@ -26,8 +26,8 @@ public sealed class HomeCatalogView : View
     private const float SplitRowsContentY = 340f;
     private const float SplitRowsH = 740f;
     private const float SplitHeroShiftY = -590f;
-    private const float ScrolledRowsY = 36f;
-    private const float ScrolledRowsH = 1044f;
+    private const float ScrolledRowsY = 0f;
+    private const float ScrolledRowsH = 1080f;
 
     private enum HeroScrollStage
     {
@@ -302,30 +302,8 @@ public sealed class HomeCatalogView : View
         };
         _heroContentLayer.Add(_heroInfoBtn);
 
-        _heroTrailerBtn = new NuvioFocusableCard(
-            width: 152f, height: 64f,
-            normalBackground: NuvioThemeTokens.FromHex("#2C2C2E", 0.78f),
-            focusedBackground: Color.White,
-            focusRingColor: Color.Transparent,
-            cornerRadius: 32f, focusedScale: 1.07f, borderless: true, enableDepthShadow: true)
-        {
-            Position = new Position(498f, 732f)
-        };
-        var trailerLbl = new TextLabel
-        {
-            Position = new Position(0f, 0f),
-            Size = new Size(152f, 64f),
-            Text = L.T("detail.trailer"),
-            FontFamily = NuvioThemeTokens.PrimaryFontFamily,
-            PixelSize = 22f,
-            TextColor = Color.White,
-            HorizontalAlignment = HorizontalAlignment.Center,
-            VerticalAlignment = VerticalAlignment.Center
-        };
-        NuvioUiComponents.ApplyFontWeight(trailerLbl, "semibold");
-        _heroTrailerBtn.Add(trailerLbl);
-        _heroTrailerBtn.FocusGained += (_, _) => { trailerLbl.TextColor = Color.Black; RememberHeroFocus(_heroTrailerBtn); RestoreHeroExpanded(); };
-        _heroTrailerBtn.FocusLost += (_, _) => trailerLbl.TextColor = Color.White;
+        _heroTrailerBtn = NuvioUiComponents.CreateCircularIconButton(498f, 732f, "ic_nuvio_trailer.svg", out _, diameter: 64f, iconSize: 32f);
+        _heroTrailerBtn.FocusGained += (_, _) => { RememberHeroFocus(_heroTrailerBtn); RestoreHeroExpanded(); };
         _heroTrailerBtn.Activated += (_, _) =>
         {
             if (_activeHeroItem is not null) HeroTrailerRequested?.Invoke(_activeHeroItem);
@@ -333,7 +311,7 @@ public sealed class HomeCatalogView : View
         _heroContentLayer.Add(_heroTrailerBtn);
 
         // Bare chevron (Photo 1: nothing around it until focused; Right or OK advances spotlight!)
-        _heroNextBtn = NuvioUiComponents.CreateBareChevronButton(664f, 734f, "ic_nuvio_chevron_right.svg", out _, diameter: 60f, iconSize: 28f);
+        _heroNextBtn = NuvioUiComponents.CreateBareChevronButton(578f, 734f, "ic_nuvio_chevron_right.svg", out _, diameter: 60f, iconSize: 28f);
         _heroNextBtn.FocusGained += (_, _) => { RememberHeroFocus(_heroNextBtn); RestoreHeroExpanded(); };
         _heroNextBtn.Activated += (_, _) =>
         {
@@ -388,12 +366,13 @@ public sealed class HomeCatalogView : View
             (1.0f, NuvioThemeTokens.FromHex("#232733", 1.0f))));
         Add(_rowsBackdrop);
 
-        // 4. Scrollable Rails Area (spacing calibrated to tvOS framing: previous row peeks above, next row below)
-        _rowsList = new NuvioVerticalList(NuvioThemeTokens.ViewportWidth, HeroRowsPeekH, gap: 14f)
+        // 4. Scrollable Rails Area: maior respiro entre catálogos (44px) + centralização vertical do catálogo ativo
+        // mostrando metade da fileira de cima e metade da de baixo, sem faixa cinza no topo (ScrolledRowsY=0).
+        _rowsList = new NuvioVerticalList(NuvioThemeTokens.ViewportWidth, HeroRowsPeekH, gap: 44f)
         {
             Position = new Position(0, HeroRowsPeekY),
             FirstRowTopPadding = 0f,
-            DefaultTopPadding = 160f
+            CenterFocusedRow = true
         };
         Add(_rowsList);
 
@@ -466,6 +445,24 @@ public sealed class HomeCatalogView : View
         _lastFocusWasHero = true;
         _rowsList.ScrollToY(0f, animate: false);
         RestoreHeroExpanded();
+    }
+
+    /// <summary>
+    /// Ao apertar Voltar estando navegado nos catálogos abaixo do Hero, retorna suavemente ao topo (Destaque).
+    /// Retorna false se o usuário já estiver no topo do Destaque.
+    /// </summary>
+    public bool ScrollBackToTopIfScrolled()
+    {
+        if (_lastFocusWasHero && !_heroCollapsed && _rowsList.FocusedIndex <= 0)
+        {
+            return false;
+        }
+
+        _rowsList.ScrollToY(0f, animate: true);
+        RestoreHeroExpanded();
+        RememberHeroFocus(_heroPlayBtn);
+        FocusManager.Instance.SetCurrentFocusView(_heroPlayBtn);
+        return true;
     }
 
     private void RememberHeroFocus(View btn)
@@ -1553,24 +1550,23 @@ private void AddContinueWatchingRow(List<WatchProgressEntry> items)
                     _heroBackdropPrev.ResourceUrl = prevUrl;
                     _heroBackdropPrev.Show();
 
-                    // Slide + Fade cinematográfico no backdrop e no bloco de título/sinopse (botões permanecem fixos)
-                    _heroBackdrop.PositionX = dir * 82f;
+                    // Arte do destaque em SLIDE horizontal + descrições/logo/meta em FADE puro (sem deslizar o texto)
+                    _heroBackdrop.PositionX = dir * 130f;
                     _heroBackdrop.Opacity = 0f;
                     _imageCache.LoadInto(_heroBackdrop, bgUrl, isBackdrop: true);
 
-                    _heroTextGroup.PositionX = dir * 68f;
+                    _heroTextGroup.PositionX = 0f;
                     _heroTextGroup.Opacity = 0f;
 
-                    _heroCrossfadeAnim = new Animation(480)
+                    _heroCrossfadeAnim = new Animation(500)
                     {
                         DefaultAlphaFunction = new AlphaFunction(new Vector2(0.22f, 1.0f), new Vector2(0.36f, 1.0f))
                     };
-                    _heroCrossfadeAnim.AnimateTo(_heroBackdropPrev, "PositionX", -dir * 68f);
+                    _heroCrossfadeAnim.AnimateTo(_heroBackdropPrev, "PositionX", -dir * 130f);
                     _heroCrossfadeAnim.AnimateTo(_heroBackdropPrev, "Opacity", 0.0f);
                     _heroCrossfadeAnim.AnimateTo(_heroBackdrop, "PositionX", 0.0f);
                     _heroCrossfadeAnim.AnimateTo(_heroBackdrop, "Opacity", 1.0f);
-                    _heroCrossfadeAnim.AnimateTo(_heroTextGroup, "PositionX", 0.0f, 40, 420);
-                    _heroCrossfadeAnim.AnimateTo(_heroTextGroup, "Opacity", 1.0f, 40, 420);
+                    _heroCrossfadeAnim.AnimateTo(_heroTextGroup, "Opacity", 1.0f, 60, 400);
                     _heroCrossfadeAnim.Finished += (_, _) =>
                     {
                         _heroBackdropPrev.Hide();
@@ -1606,13 +1602,12 @@ private void AddContinueWatchingRow(List<WatchProgressEntry> items)
             {
                 _heroCrossfadeAnim?.Stop();
                 _heroCrossfadeAnim?.Dispose();
-                _heroTextGroup.PositionX = dir * 64f;
+                _heroTextGroup.PositionX = 0f;
                 _heroTextGroup.Opacity = 0f;
                 _heroCrossfadeAnim = new Animation(380)
                 {
                     DefaultAlphaFunction = new AlphaFunction(new Vector2(0.22f, 1.0f), new Vector2(0.36f, 1.0f))
                 };
-                _heroCrossfadeAnim.AnimateTo(_heroTextGroup, "PositionX", 0.0f);
                 _heroCrossfadeAnim.AnimateTo(_heroTextGroup, "Opacity", 1.0f);
                 _heroCrossfadeAnim.Play();
             }
@@ -1803,11 +1798,13 @@ private void AddContinueWatchingRow(List<WatchProgressEntry> items)
         {
             _rowsList.SizeHeight = SplitRowsH;
             AnimateHeroScrollStage(SplitRowsContentY, rowsBackdropY: SplitRowsY, rowsBackdropOpacity: 1.0f, heroShiftY: SplitHeroShiftY, heroOpacity: 1.0f);
+            _rowsList.ScrollToIndex(rowIdx, animate: true);
         }
         else
         {
             _rowsList.SizeHeight = ScrolledRowsH;
             AnimateHeroScrollStage(ScrolledRowsY, rowsBackdropY: 0f, rowsBackdropOpacity: 1.0f, heroShiftY: SplitHeroShiftY - 140f, heroOpacity: 0.0f);
+            _rowsList.ScrollToIndex(rowIdx, animate: true);
         }
     }
 
@@ -1881,10 +1878,8 @@ private void AddContinueWatchingRow(List<WatchProgressEntry> items)
     }
 
     /// <summary>
-    /// Hidrata apenas a janela horizontal visível da fileira (com fade-in suave a partir do card cinza):
-    /// - Na esquerda: mantém o card parcial já percorrido visível (minVisiblePx=1) e libera assim que sair da tela;
-    /// - Na direita: deixa o card da borda (peek ~58px) em cinza sem consumir RAM até deslizar para dentro da tela
-    ///   (minVisiblePx=96), momento em que a capa aparece com fade-in suave.
+    /// Hidrata todos os cards visíveis na tela (incluindo o 6º card e o card parcial da borda) com fade-in suave
+    /// a partir do placeholder cinza, e libera as texturas GPU dos cards que saíram completamente da tela para poupar RAM.
     /// </summary>
     private void SyncRowVisibleImages(int rowIdx)
     {
@@ -1893,12 +1888,11 @@ private void AddContinueWatchingRow(List<WatchProgressEntry> items)
         int totalCards = b.ImageTargets.Count / 2;
         if (totalCards <= 0) return;
 
-        var (firstAny, _) = b.ScrollRow.GetVisibleCardRange(minVisiblePx: 1f);
-        var (_, lastSubstantial) = b.ScrollRow.GetVisibleCardRange(minVisiblePx: 96f);
+        var (firstVisible, lastVisible) = b.ScrollRow.GetVisibleCardRange(minVisiblePx: 1f);
 
-        int desiredStart = firstAny >= 0 ? Math.Clamp(firstAny, 0, totalCards - 1) : 0;
-        int desiredEnd = lastSubstantial >= 0
-            ? Math.Clamp(lastSubstantial, desiredStart, totalCards - 1)
+        int desiredStart = firstVisible >= 0 ? Math.Clamp(firstVisible, 0, totalCards - 1) : 0;
+        int desiredEnd = lastVisible >= 0
+            ? Math.Clamp(lastVisible, desiredStart, totalCards - 1)
             : desiredStart;
 
         int prevStart = b.HydratedStartCard;
