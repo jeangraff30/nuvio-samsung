@@ -212,11 +212,15 @@ public sealed partial class PocMainShell
         }
         _lastMediaToggleTicks = now;
 
-        // Se estiver percorrendo a barra em 1x..5x, Play/PlayPause confirma e retoma; Pause confirma pausado
-        if (_playerOverlay.IsScrubbing)
+        // Se estiver no modo contínuo 1x..5x, Play/PlayPause confirma e retoma; Pause confirma pausado
+        if (_playerOverlay.IsShuttleScrubbing)
         {
             _playerOverlay.CommitScrub(resumePlayback: mode != "pause");
             return;
+        }
+        if (_playerOverlay.IsScrubbing)
+        {
+            _playerOverlay.CommitScrub(resumePlayback: false);
         }
 
         bool wasPlaying = _player.IsPlaying;
@@ -244,7 +248,8 @@ public sealed partial class PocMainShell
     {
         if (!_player.IsInPlaybackMode || baseDeltaMs == 0) return;
         int dir = baseDeltaMs > 0 ? 1 : -1;
-        _playerOverlay.HandleSeekKeyDown(dir);
+        int tapStepMs = Math.Abs(baseDeltaMs) >= 15_000 ? Math.Abs(baseDeltaMs) : 10_000;
+        _playerOverlay.HandleSeekKeyDown(dir, tapStepMs);
     }
 
     public void HandlePlaybackSeekKeyUp()

@@ -1,16 +1,31 @@
 namespace Nuvio.Tizen.Core.Utils;
 
+public enum ScrubMode
+{
+    Idle,
+    TapStep,
+    Shuttle
+}
+
+public enum ScrubPressOutcome
+{
+    Ignored,
+    TapStepped,
+    ShuttleEntered,
+    ShuttleStepped
+}
+
 /// <summary>
-/// Controlador puro do avanço/retrocesso escalonado em 5 velocidades (1x até 5x):
-/// - 1º toque para Direita/Esquerda: inicia deslocamento contínuo em 1x.
-/// - Toques seguintes na mesma direção: aumenta 1x → 2x → 3x → 4x → 5x (máximo 5x).
-/// - Toque na direção oposta: inverte o sentido imediatamente em 1x.
-/// - Repetições automáticas de tecla (key-repeat do SO enquanto segura) são ignoradas
-///   para não pular direto de 1x para 5x em um único toque mais longo.
+/// Controlador híbrido de navegação na linha do tempo do player:
+/// - Toque rápido em Direita/Esquerda: salto discreto (±10s, empilhável em toques rápidos, aplica após soltar).
+/// - Segurar Direita/Esquerda (>= 350ms ou repetição de tecla): entra no modo contínuo em 1x;
+///   soltar mantém correndo; novos toques na mesma direção aumentam 1x → 2x → 3x → 4x → 5x (máx. 5x);
+///   toque na direção oposta inverte imediatamente em 1x; OK/Play/Pause confirma e para o modo contínuo.
 /// </summary>
 public sealed class ScrubShuttleController
 {
     public const int MaxSpeedLevel = 5;
+    public const long HoldToShuttleMs = 350;
     private const long DuplicatePressDebounceMs = 70;
 
     // Velocidades base (ms de vídeo por segundo real) calibradas para episódios de ~45 min.
@@ -25,9 +40,12 @@ public sealed class ScrubShuttleController
     };
 
     private bool _keyHeld;
+    private long _pressStartTicks;
     private long _lastStepTicks;
 
-    public bool IsActive { get; private set; }
+    public ScrubMode Mode { get; private set; } = ScrubMode.Idle;
+    public bool IsActive => Mode != ScrubMode.Idle;
+    public bool IsShuttleActive => Mode == ScrubMode.Shuttle;
     public int Direction { get; private set; }
     public int SpeedLevel { get; private set; }
     public long OriginMs { get; private set; }
@@ -35,7 +53,7 @@ public sealed class ScrubShuttleController
     public bool WasPlayingBeforeScrub { get; private set; }
     public long LastTickTicks { get; private set; }
 
-    public string SpeedLabel => IsActive && SpeedLevel > 0 ? $"{SpeedLevel}x" : string.Empty;
+    public string SpeedLabel => Mode == ScrubMode.Shuttle && SpeedLevel > 0 ? $"{SpeedLevel}x" : string.Empty;
 
     public static double ComputeSpeedMsPerSec(long durationMs, int speedLevel)
     {
@@ -47,42 +65,72 @@ public sealed class ScrubShuttleController
         return BaseSpeedsMsPerSec[idx] * scale;
     }
 
-    /// <summary>
-    /// Registra um pressionamento de Direita (+1) ou Esquerda (-1).
-    /// Retorna true se o estado mudou (iniciou, acelerou ou inverteu).
-    /// </summary>
-    public bool HandlePress(int direction, long currentPosMs, long durationMs, bool isCurrentlyPlaying, long nowMs, bool allowKeyRepeat = false)
+    public ScrubPressOutcome HandlePress(
+        int direction,
+        long currentPosMs,
+        long durationMs,
+        bool isCurrentlyPlaying,
+        long nowMs,
+        int tapStepMs = 10_000)
     {
-        if (direction == 0) return false;
+        if (direction == 0) return ScrubPressOutcome.Ignored;
         int dir = direction > 0 ? 1 : -1;
+        long maxPos = durationMs > 1000 ? durationMs - 1000 : (durationMs > 0 ? durationMs : long.MaxValue);
 
-        if (!allowKeyRepeat)
+        if (Mode == ScrubMode.Idle)
         {
-            // Ignora key-repeat contínuo do controle remoto enquanto o mesmo botão segue segurado
-            if (_keyHeld && IsActive && Direction == dir)
-            {
-                return false;
-            }
-            // Evita disparo duplo acidental no mesmo quadro entre Window.KeyEvent e View.KeyEvent
-            if (IsActive && Direction == dir && (nowMs - _lastStepTicks) < DuplicatePressDebounceMs)
-            {
-                return false;
-            }
-        }
-
-        if (!IsActive)
-        {
-            long maxPos = durationMs > 1000 ? durationMs - 1000 : (durationMs > 0 ? durationMs : long.MaxValue);
             long clampedOrigin = Math.Clamp(Math.Max(0L, currentPosMs), 0L, maxPos);
-            IsActive = true;
+            Mode = ScrubMode.TapStep;
             OriginMs = clampedOrigin;
-            TargetMs = clampedOrigin;
+            TargetMs = Math.Clamp(clampedOrigin + dir * (double)tapStepMs, 0.0, maxPos);
             Direction = dir;
-            SpeedLevel = 1;
+            SpeedLevel = 0;
             WasPlayingBeforeScrub = isCurrentlyPlaying;
+            _keyHeld = true;
+            _pressStartTicks = nowMs;
+            _lastStepTicks = nowMs;
             LastTickTicks = nowMs;
+            return ScrubPressOutcome.TapStepped;
         }
-        else if (Direction == dir)
+
+        if (Mode == ScrubMode.TapStep)
+        {
+            // Repetição contínua do SO enquanto o botão segue pressionado -> entra no modo contínuo 1x
+            if (_keyHeld && Direction == dir)
+            {
+                if ((nowMs - _pressStartTicks) < DuplicatePressDebounceMs)
+                {
+                    return ScrubPressOutcome.Ignored;
+                }
+                Mode = ScrubMode.Shuttle;
+                SpeedLevel = 1;
+                LastTickTicks = nowMs;
+                _lastStepTicks = nowMs;
+                return ScrubPressOutcome.ShuttleEntered;
+            }
+
+            // Novo toque rápido empilhado (+10s, +20s, +30s ou correção no sentido oposto)
+            Direction = dir;
+            TargetMs = Math.Clamp(TargetMs + dir * (double)tapStepMs, 0.0, maxPos);
+            _keyHeld = true;
+            _pressStartTicks = nowMs;
+            _lastStepTicks = nowMs;
+            LastTickTicks = nowMs;
+            return ScrubPressOutcome.TapStepped;
+        }
+
+        // Mode == ScrubMode.Shuttle
+        if (_keyHeld && Direction == dir)
+        {
+            // Ignora key-repeat enquanto a tecla segue pressionada para não pular 1x -> 5x de uma vez
+            return ScrubPressOutcome.Ignored;
+        }
+        if (Direction == dir && (nowMs - _lastStepTicks) < DuplicatePressDebounceMs)
+        {
+            return ScrubPressOutcome.Ignored;
+        }
+
+        if (Direction == dir)
         {
             SpeedLevel = Math.Min(MaxSpeedLevel, SpeedLevel + 1);
         }
@@ -92,24 +140,44 @@ public sealed class ScrubShuttleController
             SpeedLevel = 1;
         }
 
-        _keyHeld = !allowKeyRepeat;
+        _keyHeld = true;
         _lastStepTicks = nowMs;
-        return true;
-    }
-
-    public void HandleKeyUp()
-    {
-        _keyHeld = false;
+        return ScrubPressOutcome.ShuttleStepped;
     }
 
     /// <summary>
-    /// Avança a posição alvo de acordo com a marcha atual (1x..5x).
+    /// Retorna true quando soltou após toque curto (deve agendar commit curto de empilhamento);
+    /// retorna false no modo contínuo 1x..5x (continua rodando até OK / Play / Pause / Voltar).
     /// </summary>
-    public (bool StillActive, bool HitBoundary) AdvanceTick(long nowMs, long durationMs)
+    public bool HandleKeyUp()
     {
-        if (!IsActive || Direction == 0 || SpeedLevel <= 0)
+        _keyHeld = false;
+        return Mode == ScrubMode.TapStep;
+    }
+
+    public (bool StillActive, bool JustEnteredShuttle, bool HitBoundary) AdvanceTick(long nowMs, long durationMs)
+    {
+        if (Mode == ScrubMode.Idle)
         {
-            return (false, false);
+            return (false, false, false);
+        }
+
+        if (Mode == ScrubMode.TapStep)
+        {
+            if (_keyHeld && (nowMs - _pressStartTicks) >= HoldToShuttleMs)
+            {
+                Mode = ScrubMode.Shuttle;
+                SpeedLevel = 1;
+                LastTickTicks = nowMs;
+                _lastStepTicks = nowMs;
+                return (true, true, false);
+            }
+            return (true, false, false);
+        }
+
+        if (Direction == 0 || SpeedLevel <= 0)
+        {
+            return (false, false, false);
         }
 
         double dtSec = Math.Clamp((nowMs - LastTickTicks) / 1000.0, 0.008, 0.12);
@@ -123,12 +191,12 @@ public sealed class ScrubShuttleController
                            (Direction > 0 && durationMs > 0 && next >= maxPos);
 
         TargetMs = Math.Clamp(next, 0.0, maxPos);
-        return (true, hitBoundary);
+        return (true, false, hitBoundary);
     }
 
     public void Reset()
     {
-        IsActive = false;
+        Mode = ScrubMode.Idle;
         Direction = 0;
         SpeedLevel = 0;
         OriginMs = 0;
@@ -136,6 +204,7 @@ public sealed class ScrubShuttleController
         WasPlayingBeforeScrub = false;
         LastTickTicks = 0;
         _keyHeld = false;
+        _pressStartTicks = 0;
         _lastStepTicks = 0;
     }
 }
