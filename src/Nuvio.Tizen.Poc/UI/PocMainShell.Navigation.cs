@@ -521,24 +521,13 @@ public sealed partial class PocMainShell
         _focusBeforeSidebar = FocusManager.Instance.GetCurrentFocusView();
         _homeView.SetAutoRotatePaused(true);
 
-        bool fromTopPill = _nuvioTopPillContainer.Visibility && _nuvioTopPillContainer.Opacity > 0.1f;
-        if (fromTopPill)
+        if (_nuvioTopPillContainer.Visibility && _nuvioTopPillContainer.Opacity > 0.1f)
         {
-            // Esconde o botão do topo enquanto o menu cresce a partir dele
+            // Esconde a pílula do topo enquanto o menu abre com a mesma animação suave de escala
             _nuvioTopPillContainer.Opacity = 0f;
             _nuvioTopPillContainer.Hide();
-            _nuvioSidebar.Open(
-                _activeScreen.ToString(),
-                fromTopPill: true,
-                originX: _nuvioTopPillContainer.PositionX + _nuvioTopPill.PositionX,
-                originY: _nuvioTopPillContainer.PositionY + _nuvioTopPill.PositionY,
-                originWidth: _nuvioTopPill.SizeWidth,
-                originHeight: _nuvioTopPill.SizeHeight);
         }
-        else
-        {
-            _nuvioSidebar.Open(_activeScreen.ToString(), fromTopPill: false);
-        }
+        _nuvioSidebar.Open(_activeScreen.ToString());
     }
 
     private void OnHomeHeroCollapsedChanged(bool collapsed)

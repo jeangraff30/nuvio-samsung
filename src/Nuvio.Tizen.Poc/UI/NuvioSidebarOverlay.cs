@@ -30,9 +30,6 @@ public sealed class NuvioSidebarOverlay : View
     private string _activeKey = "Home";
     private Animation? _drawerAnim;
     private bool _isOpen;
-    private bool _openedFromTopPill;
-    private Position _originPosition = new(44f, 34f);
-    private Vector3 _originScale = new(0.86f, 0.86f, 1f);
 
     private const float DrawerX = 44f;
     private const float DrawerY = 34f;
@@ -59,7 +56,8 @@ public sealed class NuvioSidebarOverlay : View
         _drawer = NuvioUiComponents.CreateFrostedGlassPanel(
             DrawerX, DrawerY, DrawerW, DrawerH,
             cornerRadius: NuvioUiComponents.GlassPanelCornerRadius,
-            pivotPoint: Position.PivotPointTopLeft);
+            pivotPoint: Position.PivotPointTopLeft,
+            borderWidth: 0f);
         Add(_drawer);
 
         // 1. Top Profile Avatar + Name + Live Clock (borderless: true so no stray border appears!)
@@ -221,36 +219,16 @@ public sealed class NuvioSidebarOverlay : View
         _clockLabel.Text = DateTime.Now.ToString("HH:mm");
     }
 
-    public void Open(
-        string activeScreenKey,
-        bool fromTopPill = false,
-        float originX = DrawerX,
-        float originY = DrawerY,
-        float originWidth = 164f,
-        float originHeight = 52f)
+    public void Open(string activeScreenKey)
     {
         _isOpen = true;
         _activeKey = activeScreenKey;
-        _openedFromTopPill = fromTopPill;
-        if (fromTopPill)
-        {
-            _originPosition = new Position(originX, originY);
-            float sx = Math.Clamp(originWidth / DrawerW, 0.36f, 0.68f);
-            float sy = Math.Clamp(originHeight / DrawerH, 0.08f, 0.16f);
-            _originScale = new Vector3(sx, sy, 1f);
-        }
-        else
-        {
-            _originPosition = new Position(DrawerX, DrawerY);
-            _originScale = new Vector3(0.86f, 0.86f, 1f);
-        }
-
         _clockLabel.Text = DateTime.Now.ToString("HH:mm");
         RefreshSelectedPills();
 
         SetItemsFocusable(true);
         Show();
-        UiAnimationHelper.FadeIn(_scrim, 180);
+        UiAnimationHelper.FadeIn(_scrim, 160);
         AnimateDrawerOpenScale();
 
         if (_navMap.TryGetValue(activeScreenKey, out var entry))
@@ -268,7 +246,7 @@ public sealed class NuvioSidebarOverlay : View
         if (!_isOpen && !Visibility) return;
         _isOpen = false;
         SetItemsFocusable(false);
-        UiAnimationHelper.FadeOutAndHide(_scrim, 160);
+        UiAnimationHelper.FadeOutAndHide(_scrim, 150);
         AnimateDrawerCloseScale(() =>
         {
             Hide();
@@ -287,15 +265,13 @@ public sealed class NuvioSidebarOverlay : View
         {
             _drawerAnim?.Stop();
             _drawerAnim?.Dispose();
-            _drawer.Position = _originPosition;
-            _drawer.Opacity = _openedFromTopPill ? 0.45f : 0.02f;
-            _drawer.Scale = _originScale;
-            var anim = new Animation(_openedFromTopPill ? 270 : 210)
+            _drawer.Position = new Position(DrawerX, DrawerY);
+            _drawer.Opacity = 0.02f;
+            _drawer.Scale = new Vector3(0.86f, 0.86f, 1f);
+            var anim = new Animation(200)
             {
-                DefaultAlphaFunction = new AlphaFunction(new Vector2(0.18f, 0.92f), new Vector2(0.24f, 1.0f))
+                DefaultAlphaFunction = new AlphaFunction(AlphaFunction.BuiltinFunctions.EaseOutSine)
             };
-            anim.AnimateTo(_drawer, "PositionX", DrawerX);
-            anim.AnimateTo(_drawer, "PositionY", DrawerY);
             anim.AnimateTo(_drawer, "Opacity", 1.0f);
             anim.AnimateTo(_drawer, "Scale", new Vector3(1f, 1f, 1f));
             _drawerAnim = anim;
@@ -320,17 +296,12 @@ public sealed class NuvioSidebarOverlay : View
         {
             _drawerAnim?.Stop();
             _drawerAnim?.Dispose();
-            var anim = new Animation(_openedFromTopPill ? 190 : 160)
+            var anim = new Animation(160)
             {
                 DefaultAlphaFunction = new AlphaFunction(AlphaFunction.BuiltinFunctions.EaseOut)
             };
-            if (_openedFromTopPill)
-            {
-                anim.AnimateTo(_drawer, "PositionX", _originPosition.X);
-                anim.AnimateTo(_drawer, "PositionY", _originPosition.Y);
-            }
             anim.AnimateTo(_drawer, "Opacity", 0.0f);
-            anim.AnimateTo(_drawer, "Scale", _originScale);
+            anim.AnimateTo(_drawer, "Scale", new Vector3(0.88f, 0.88f, 1f));
             _drawerAnim = anim;
             anim.Finished += (_, _) =>
             {

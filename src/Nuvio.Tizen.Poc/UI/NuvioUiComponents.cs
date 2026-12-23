@@ -424,9 +424,9 @@ public static class NuvioUiComponents
     }
 
     /// <summary>
-    /// Creates a universal frosted-glass container matching NuvioSidebarOverlay:
+    /// Creates a universal frosted-glass container matching NuvioSidebarOverlay's exact blur & tint:
     /// #1C1C1E @ 0.78, real GPU BackgroundBlur(38f), continuous squircle corners (40px),
-    /// ZERO outer border line, and soft ambient depth shadow.
+    /// subtle thin hairline border (or 0f on sidebar), and soft ambient depth shadow.
     /// </summary>
     public static View CreateFrostedGlassPanel(
         float x,
@@ -434,27 +434,31 @@ public static class NuvioUiComponents
         float width,
         float height,
         float cornerRadius = GlassPanelCornerRadius,
-        Position? pivotPoint = null)
+        Position? pivotPoint = null,
+        float borderWidth = 0.75f)
     {
         var panel = new View
         {
             Position = new Position(x, y),
             Size = new Size(width, height),
             BackgroundColor = GlassPanelBackground,
-            BorderlineWidth = 0f,
             PivotPoint = pivotPoint ?? Position.PivotPointCenter
         };
-        ApplyFrostedGlassStyle(panel, cornerRadius);
+        ApplyFrostedGlassStyle(panel, cornerRadius, borderWidth);
         return panel;
     }
 
     /// <summary>
     /// Applies the exact universal NuvioSidebarOverlay Liquid Glass recipe to any existing View.
     /// </summary>
-    public static void ApplyFrostedGlassStyle(View view, float cornerRadius = GlassPanelCornerRadius)
+    public static void ApplyFrostedGlassStyle(View view, float cornerRadius = GlassPanelCornerRadius, float borderWidth = 0.75f)
     {
         view.BackgroundColor = GlassPanelBackground;
-        view.BorderlineWidth = 0f;
+        view.BorderlineWidth = borderWidth;
+        if (borderWidth > 0f)
+        {
+            view.BorderlineColor = new Color(1f, 1f, 1f, 0.14f);
+        }
         ApplyRoundedCorners(view, cornerRadius);
         UiAnimationHelper.TryApplyBackgroundBlur(view, GlassBlurRadius);
         ApplyDepthShadow(view, blurRadius: 34f, opacity: 0.62f, offsetY: 16f, extents: 6f);
@@ -475,8 +479,8 @@ public static class NuvioUiComponents
     }
 
     /// <summary>
-    /// Universal sidebar-style menu option pill: transparent unfocused, pure WHITE with BLACK text & icon on focus,
-    /// zero stray border, matching NuvioSidebarOverlay's exact interaction language.
+    /// Universal context-menu option pill keeping the original compact icon & label proportions:
+    /// clean 24x24 icon at x=18 (no circle background), 21px text at x=56, transparent unfocused -> pure WHITE focused.
     /// </summary>
     public static NuvioFocusableCard CreateGlassMenuItem(
         float x,
@@ -495,52 +499,43 @@ public static class NuvioUiComponents
             focusedBackground: Color.White,
             focusRingColor: Color.Transparent,
             cornerRadius: height / 2f,
-            focusedScale: 1.04f,
+            focusedScale: 1.03f,
             borderless: true)
         {
             Position = new Position(x, y)
         };
 
         var normalTint = isDestructive ? NuvioThemeTokens.Error : Color.White;
-        var iconBg = new View
-        {
-            Position = new Position(14f, (height - 42f) / 2f),
-            Size = new Size(42f, 42f),
-            BackgroundColor = new Color(1f, 1f, 1f, 0.14f),
-            CornerRadius = NuvioThemeTokens.UniformRadius(21f)
-        };
-        btn.Add(iconBg);
-
-        var iconImg = CreateMonochromeIcon(iconFile, 9f, 9f, 24f, normalTint);
-        iconBg.Add(iconImg);
+        var iconImg = CreateMonochromeIcon(iconFile, 18f, (height - 24f) / 2f, 24f, normalTint);
+        btn.Add(iconImg);
 
         var lbl = new TextLabel
         {
-            Position = new Position(70f, 0f),
-            Size = new Size(width - 88f, height),
+            Position = new Position(56f, 0f),
+            Size = new Size(width - 74f, height),
             Text = label,
             FontFamily = NuvioThemeTokens.PrimaryFontFamily,
-            PixelSize = 23f,
+            PixelSize = 21f,
             TextColor = normalTint,
             VerticalAlignment = VerticalAlignment.Center,
             MultiLine = true,
             Ellipsis = true
         };
-        ApplyFontWeight(lbl, "bold");
+        ApplyFontWeight(lbl, "medium");
         btn.Add(lbl);
 
         btn.FocusGained += (_, _) =>
         {
-            var fc = isDestructive ? NuvioThemeTokens.Error : Color.Black;
-            iconBg.BackgroundColor = new Color(0f, 0f, 0f, 0.08f);
+            var fc = isDestructive ? NuvioThemeTokens.Error : NuvioThemeTokens.Primary;
             iconImg.Color = fc;
             lbl.TextColor = fc;
+            ApplyFontWeight(lbl, "semibold");
         };
         btn.FocusLost += (_, _) =>
         {
-            iconBg.BackgroundColor = new Color(1f, 1f, 1f, 0.14f);
             iconImg.Color = normalTint;
             lbl.TextColor = normalTint;
+            ApplyFontWeight(lbl, "medium");
         };
         btn.Activated += (_, _) => onActivated();
         return btn;

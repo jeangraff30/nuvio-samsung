@@ -232,10 +232,10 @@ public sealed class HomeCatalogView : View
         Add(_heroLeftScrim);
 
         _heroBottomScrim = PlayerVisualHelper.CreateVerticalGradient(
-            0f, 660f, NuvioThemeTokens.ViewportWidth, 420f,
+            0f, 680f, NuvioThemeTokens.ViewportWidth, 400f,
             (0.0f, Color.Transparent),
-            (0.60f, NuvioThemeTokens.FromHex("#2B303D", 0.72f)),
-            (1.0f, NuvioThemeTokens.SlateBackground));
+            (0.58f, NuvioThemeTokens.FromHex("#2B303D", 0.62f)),
+            (1.0f, NuvioThemeTokens.FromHex("#2B303D", 0.94f)));
         Add(_heroBottomScrim);
 
         // 2. Hero Foreground Content (Photo 1)
@@ -389,25 +389,14 @@ public sealed class HomeCatalogView : View
         _dotsContainer.Hide();
         _heroContentLayer.Add(_dotsContainer);
 
-        // 3. Unified Cool Slate-Gray Surface (#2B303D) behind Continue Watching & all Scrollable Rails
-        //    with a smooth 72px top fade so Split stage (Continue Watching) blends seamlessly into Hero
+        // 3. Unified Cool Slate-Gray Surface (#2B303D) behind Continue Watching & all Scrollable Rails (divisão reta limpa)
         _rowsBackdrop = new View
         {
-            Position = new Position(0, HeroRowsPeekY - 72f),
-            Size = new Size(NuvioThemeTokens.ViewportWidth, NuvioThemeTokens.ViewportHeight + 72f),
-            BackgroundColor = Color.Transparent,
+            Position = new Position(0, HeroRowsPeekY),
+            Size = new Size(NuvioThemeTokens.ViewportWidth, NuvioThemeTokens.ViewportHeight),
+            BackgroundColor = NuvioThemeTokens.SlateBackground,
             Opacity = 0.0f
         };
-        _rowsBackdrop.Add(PlayerVisualHelper.CreateVerticalGradient(
-            0f, 0f, NuvioThemeTokens.ViewportWidth, 72f,
-            (0.0f, Color.Transparent),
-            (1.0f, NuvioThemeTokens.SlateBackground)));
-        _rowsBackdrop.Add(new View
-        {
-            Position = new Position(0, 72f),
-            Size = new Size(NuvioThemeTokens.ViewportWidth, NuvioThemeTokens.ViewportHeight),
-            BackgroundColor = NuvioThemeTokens.SlateBackground
-        });
         Add(_rowsBackdrop);
 
         // 4. Scrollable Rails Area: maior respiro entre catálogos (44px) + centralização vertical do catálogo ativo
@@ -1075,12 +1064,12 @@ public sealed class HomeCatalogView : View
             float heroOp = useSplit ? 1.0f : 0.0f;
             _rowsList.PositionY = rowsY;
             _rowsList.SizeHeight = rowsH;
-            _rowsBackdrop.PositionY = useSplit ? (SplitRowsY - 72f) : -72f;
+            _rowsBackdrop.PositionY = useSplit ? SplitRowsY : 0f;
             _rowsBackdrop.Opacity = 1.0f;
             _heroContentLayer.PositionY = heroShift;
             _heroBackdropLayer.PositionY = heroShift;
             _heroLeftScrim.PositionY = heroShift;
-            _heroBottomScrim.PositionY = 660f + heroShift;
+            _heroBottomScrim.PositionY = 680f + heroShift;
             _heroContentLayer.Opacity = heroOp;
             _heroBackdropLayer.Opacity = heroOp;
             _heroLeftScrim.Opacity = heroOp;
@@ -1962,7 +1951,7 @@ private void AddContinueWatchingRow(List<WatchProgressEntry> items)
         _heroCollapsed = false;
         HeroCollapsedChanged?.Invoke(false);
         _rowsList.SizeHeight = HeroRowsPeekH;
-        AnimateHeroScrollStage(HeroRowsPeekY, rowsBackdropY: HeroRowsPeekY - 72f, rowsBackdropOpacity: 0.0f, heroShiftY: 0f, heroOpacity: 1.0f);
+        AnimateHeroScrollStage(HeroRowsPeekY, rowsBackdropY: HeroRowsPeekY, rowsBackdropOpacity: 0.0f, heroShiftY: 0f, heroOpacity: 1.0f);
     }
 
     private void OnRowEntered(int rowIdx, int colIdx)
@@ -1992,13 +1981,13 @@ private void AddContinueWatchingRow(List<WatchProgressEntry> items)
         if (targetStage == HeroScrollStage.Split)
         {
             _rowsList.SizeHeight = SplitRowsH;
-            AnimateHeroScrollStage(SplitRowsContentY, rowsBackdropY: SplitRowsY - 72f, rowsBackdropOpacity: 1.0f, heroShiftY: SplitHeroShiftY, heroOpacity: 1.0f);
+            AnimateHeroScrollStage(SplitRowsContentY, rowsBackdropY: SplitRowsY, rowsBackdropOpacity: 1.0f, heroShiftY: SplitHeroShiftY, heroOpacity: 1.0f);
             _rowsList.ScrollToIndex(rowIdx, animate: true);
         }
         else
         {
             _rowsList.SizeHeight = ScrolledRowsH;
-            AnimateHeroScrollStage(ScrolledRowsY, rowsBackdropY: -72f, rowsBackdropOpacity: 1.0f, heroShiftY: SplitHeroShiftY - 140f, heroOpacity: 0.0f);
+            AnimateHeroScrollStage(ScrolledRowsY, rowsBackdropY: 0f, rowsBackdropOpacity: 1.0f, heroShiftY: SplitHeroShiftY - 140f, heroOpacity: 0.0f);
             _rowsList.ScrollToIndex(rowIdx, animate: true);
         }
     }
@@ -2025,7 +2014,7 @@ private void AddContinueWatchingRow(List<WatchProgressEntry> items)
             _heroTransitionAnim.AnimateTo(_heroContentLayer, "PositionY", heroShiftY);
             _heroTransitionAnim.AnimateTo(_heroBackdropLayer, "PositionY", heroShiftY);
             _heroTransitionAnim.AnimateTo(_heroLeftScrim, "PositionY", heroShiftY);
-            _heroTransitionAnim.AnimateTo(_heroBottomScrim, "PositionY", 660f + heroShiftY);
+            _heroTransitionAnim.AnimateTo(_heroBottomScrim, "PositionY", 680f + heroShiftY);
             _heroTransitionAnim.AnimateTo(_heroContentLayer, "Opacity", heroOpacity);
             _heroTransitionAnim.AnimateTo(_heroBackdropLayer, "Opacity", heroOpacity);
             _heroTransitionAnim.AnimateTo(_heroLeftScrim, "Opacity", heroOpacity);
@@ -2040,7 +2029,7 @@ private void AddContinueWatchingRow(List<WatchProgressEntry> items)
             _heroContentLayer.PositionY = heroShiftY;
             _heroBackdropLayer.PositionY = heroShiftY;
             _heroLeftScrim.PositionY = heroShiftY;
-            _heroBottomScrim.PositionY = 660f + heroShiftY;
+            _heroBottomScrim.PositionY = 680f + heroShiftY;
             _heroContentLayer.Opacity = heroOpacity;
             _heroBackdropLayer.Opacity = heroOpacity;
             _heroLeftScrim.Opacity = heroOpacity;
