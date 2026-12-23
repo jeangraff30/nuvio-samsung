@@ -338,6 +338,13 @@ public sealed class PosterImageCache : IDisposable
                 }
                 if (fadeInOnLoad)
                 {
+                    bool alreadyShowingSame = !clearBeforeLoad &&
+                                              string.Equals(target.ResourceUrl, cachedPath, StringComparison.Ordinal) &&
+                                              target.Opacity >= 0.98f;
+                    if (alreadyShowingSame)
+                    {
+                        return;
+                    }
                     target.Opacity = 0f;
                     bool faded = false;
                     EventHandler<ImageView.ResourceReadyEventArgs>? onReady = null;
@@ -346,7 +353,7 @@ public sealed class PosterImageCache : IDisposable
                         target.ResourceReady -= onReady;
                         if (faded) return;
                         faded = true;
-                        UiAnimationHelper.FadeIn(target, 280);
+                        UiAnimationHelper.FadeIn(target, 260);
                     };
                     target.ResourceReady += onReady;
                     target.ResourceUrl = cachedPath;
@@ -355,7 +362,7 @@ public sealed class PosterImageCache : IDisposable
                     {
                         target.ResourceReady -= onReady;
                         faded = true;
-                        UiAnimationHelper.FadeIn(target, 280);
+                        UiAnimationHelper.FadeIn(target, 260);
                     }
                 }
                 else
@@ -629,8 +636,23 @@ public sealed class PosterImageCache : IDisposable
                     if (fadeInOnLoad)
                     {
                         target.Opacity = 0f;
+                        bool faded = false;
+                        EventHandler<ImageView.ResourceReadyEventArgs>? onReady = null;
+                        onReady = (_, _) =>
+                        {
+                            target.ResourceReady -= onReady;
+                            if (faded) return;
+                            faded = true;
+                            UiAnimationHelper.FadeIn(target, 260);
+                        };
+                        target.ResourceReady += onReady;
                         target.ResourceUrl = path;
-                        UiAnimationHelper.FadeIn(target, 280);
+                        if (target.LoadingStatus == ImageView.LoadingStatusType.Ready && !faded)
+                        {
+                            target.ResourceReady -= onReady;
+                            faded = true;
+                            UiAnimationHelper.FadeIn(target, 260);
+                        }
                     }
                     else
                     {
@@ -926,7 +948,7 @@ public sealed class PosterImageCache : IDisposable
         }
     }
 
-    public void ReleaseFrom(ImageView target)
+    public void ReleaseFrom(ImageView target, bool resetOpacityToZero = false)
     {
         if (_expectedUrlByView.TryGetValue(target, out var box))
         {
@@ -936,7 +958,7 @@ public sealed class PosterImageCache : IDisposable
         try
         {
             target.ResourceUrl = string.Empty;
-            target.Opacity = 1f;
+            target.Opacity = resetOpacityToZero ? 0f : 1f;
             target.PixelArea = new RelativeVector4(0f, 0f, 1f, 1f);
             if (_slotRectByView.TryGetValue(target, out var slot) && slot.Width > 1f && slot.Height > 1f)
             {

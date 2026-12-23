@@ -132,10 +132,19 @@ public static class NuvioUiComponents
         bool isFocused,
         float unfocusedY,
         float focusedY,
+        ref Animation? anim) =>
+        AnimateSectionHeaderState(header, isRowActive: isFocused, isLifted: isFocused, unfocusedY, focusedY, ref anim);
+
+    public static void AnimateSectionHeaderState(
+        TextLabel header,
+        bool isRowActive,
+        bool isLifted,
+        float unfocusedY,
+        float focusedY,
         ref Animation? anim)
     {
-        header.TextColor = isFocused ? SectionHeaderFocusedColor : SectionHeaderUnfocusedColor;
-        float targetY = isFocused ? focusedY : unfocusedY;
+        header.TextColor = isRowActive ? SectionHeaderFocusedColor : SectionHeaderUnfocusedColor;
+        float targetY = isLifted ? focusedY : unfocusedY;
         try
         {
             if (anim is null)

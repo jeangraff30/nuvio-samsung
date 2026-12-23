@@ -1,5 +1,6 @@
 using Nuvio.Tizen.Core.Localization;
 using Nuvio.Tizen.Core.Models;
+using Nuvio.Tizen.Core.Utils;
 using Nuvio.Tizen.Poc.Theme;
 using Nuvio.Tizen.Poc.UI.Player;
 using Tizen.NUI;
@@ -18,14 +19,15 @@ namespace Nuvio.Tizen.Poc.UI;
 /// </summary>
 public sealed class HomeCatalogView : View
 {
+    private const float RowPaddingLeft = 86f;
     private const float HeroRowsPeekY = 886f;
     private const float HeroRowsPeekH = 194f;
     private const float SplitRowsY = 296f;
     private const float SplitRowsContentY = 340f;
     private const float SplitRowsH = 740f;
     private const float SplitHeroShiftY = -590f;
-    private const float ScrolledRowsY = 48f;
-    private const float ScrolledRowsH = 1032f;
+    private const float ScrolledRowsY = 36f;
+    private const float ScrolledRowsH = 1044f;
 
     private enum HeroScrollStage
     {
@@ -52,9 +54,11 @@ public sealed class HomeCatalogView : View
         CatalogRowData? CatalogData,
         NuvioScrollRow ScrollRow,
         List<(ImageView Img, string? Url, bool IsBackdrop, int W, int H)> ImageTargets,
-        int HydratedCount,
+        int HydratedStartCard,
+        int HydratedEndCard,
         bool LoadMoreSent,
         bool IsRankedTop10,
+        float FocusScale = 1.09f,
         bool IsLandscape = false);
 
     private sealed class RowHeaderState
@@ -62,13 +66,17 @@ public sealed class HomeCatalogView : View
         public TextLabel Label { get; }
         public float UnfocusedY { get; }
         public float FocusedY { get; }
+        public float EstimatedTextWidth { get; }
+        public bool IsActive;
+        public bool IsLifted;
         public Animation? Anim;
 
-        public RowHeaderState(TextLabel label, float unfocusedY, float focusedY)
+        public RowHeaderState(TextLabel label, float unfocusedY, float focusedY, float estimatedTextWidth)
         {
             Label = label;
             UnfocusedY = unfocusedY;
             FocusedY = focusedY;
+            EstimatedTextWidth = estimatedTextWidth;
         }
     }
 
@@ -82,6 +90,7 @@ public sealed class HomeCatalogView : View
     private readonly View _heroLeftScrim;
     private readonly View _heroBottomScrim;
     private readonly View _heroContentLayer;
+    private readonly View _heroTextGroup;
     private readonly ImageView _heroLogo;
     private readonly TextLabel _heroTitle;
     private readonly TextLabel _heroMeta;
@@ -200,6 +209,15 @@ public sealed class HomeCatalogView : View
         };
         Add(_heroContentLayer);
 
+        // Text + Logo sub-layer animates Slide + Fade independently so focused action buttons stay rock-steady
+        _heroTextGroup = new View
+        {
+            Position = new Position(0, 0),
+            Size = new Size(NuvioThemeTokens.ViewportWidth, 725f),
+            BackgroundColor = Color.Transparent
+        };
+        _heroContentLayer.Add(_heroTextGroup);
+
         _heroLogo = new ImageView
         {
             Position = new Position(68, 410),
@@ -207,7 +225,7 @@ public sealed class HomeCatalogView : View
             FittingMode = FittingModeType.ShrinkToFit
         };
         _heroLogo.Hide();
-        _heroContentLayer.Add(_heroLogo);
+        _heroTextGroup.Add(_heroLogo);
 
         _heroTitle = new TextLabel
         {
@@ -223,7 +241,7 @@ public sealed class HomeCatalogView : View
             Ellipsis = true
         };
         NuvioUiComponents.ApplyFontWeight(_heroTitle, "bold");
-        _heroContentLayer.Add(_heroTitle);
+        _heroTextGroup.Add(_heroTitle);
 
         _heroMeta = new TextLabel
         {
@@ -237,7 +255,7 @@ public sealed class HomeCatalogView : View
             Ellipsis = true
         };
         NuvioUiComponents.ApplyFontWeight(_heroMeta, "semibold");
-        _heroContentLayer.Add(_heroMeta);
+        _heroTextGroup.Add(_heroMeta);
 
         _heroOverview = new TextLabel
         {
@@ -251,7 +269,7 @@ public sealed class HomeCatalogView : View
             MultiLine = true,
             Ellipsis = true
         };
-        _heroContentLayer.Add(_heroOverview);
+        _heroTextGroup.Add(_heroOverview);
 
         // Universal Nuvio TV Hero Action Buttons (Photo 1): [▶ Reproduzir]  [+]  [ⓘ]  ›
         _heroPlayBtn = NuvioUiComponents.CreatePrimaryPillButton(
@@ -370,10 +388,12 @@ public sealed class HomeCatalogView : View
             (1.0f, NuvioThemeTokens.FromHex("#222428", 1.0f))));
         Add(_rowsBackdrop);
 
-        // 4. Scrollable Rails Area (generous 26px vertical gap between rows)
-        _rowsList = new NuvioVerticalList(NuvioThemeTokens.ViewportWidth, HeroRowsPeekH, gap: 26f)
+        // 4. Scrollable Rails Area (spacing calibrated to tvOS framing: previous row peeks above, next row below)
+        _rowsList = new NuvioVerticalList(NuvioThemeTokens.ViewportWidth, HeroRowsPeekH, gap: 14f)
         {
-            Position = new Position(0, HeroRowsPeekY)
+            Position = new Position(0, HeroRowsPeekY),
+            FirstRowTopPadding = 0f,
+            DefaultTopPadding = 160f
         };
         Add(_rowsList);
 
@@ -462,10 +482,6 @@ public sealed class HomeCatalogView : View
         _lastFocusWasHero = false;
         _lastFocusedRowIdx = rowIdx;
         _lastFocusedColIdx = colIdx;
-        if (colIdx >= 2)
-        {
-            HydrateRowHorizontal(rowIdx, colIdx);
-        }
     }
 
     public void SetData(
@@ -569,7 +585,7 @@ public sealed class HomeCatalogView : View
                     rowIsHydrated = UpdateRowImageTarget(r.PosterImg, artUrl);
                     if (rowIsHydrated)
                     {
-                        _imageCache.LoadInto(r.PosterImg, artUrl, isBackdrop: r.IsLandscape, desiredWidth: r.ImgW, desiredHeight: r.ImgH);
+                        _imageCache.LoadInto(r.PosterImg, artUrl, isBackdrop: r.IsLandscape, desiredWidth: r.ImgW, desiredHeight: r.ImgH, fadeInOnLoad: true);
                     }
                 }
 
@@ -585,13 +601,13 @@ public sealed class HomeCatalogView : View
                         UpsertRowLogoTarget(r.PosterImg, r.LogoImg, updated.Logo, r.LogoW, r.LogoH);
                         if (rowIsHydrated)
                         {
-                            _imageCache.LoadInto(r.LogoImg, updated.Logo, isBackdrop: false, desiredWidth: r.LogoW, desiredHeight: r.LogoH);
+                            _imageCache.LoadInto(r.LogoImg, updated.Logo, isBackdrop: false, desiredWidth: r.LogoW, desiredHeight: r.LogoH, fadeInOnLoad: true);
                         }
                     }
                     else
                     {
                         UpsertRowLogoTarget(r.PosterImg, r.LogoImg, null, r.LogoW, r.LogoH);
-                        _imageCache.ReleaseFrom(r.LogoImg);
+                        _imageCache.ReleaseFrom(r.LogoImg, resetOpacityToZero: true);
                         r.LogoImg.Hide();
                         r.FallbackTitleLbl.Text = updated.Name;
                         r.FallbackTitleLbl.Show();
@@ -617,13 +633,13 @@ public sealed class HomeCatalogView : View
                         UpsertRowLogoTarget(r.PosterImg, r.LogoImg, updated.Logo, r.LogoW, r.LogoH);
                         if (rowIsHydrated)
                         {
-                            _imageCache.LoadInto(r.LogoImg, updated.Logo, isBackdrop: false, desiredWidth: r.LogoW, desiredHeight: r.LogoH);
+                            _imageCache.LoadInto(r.LogoImg, updated.Logo, isBackdrop: false, desiredWidth: r.LogoW, desiredHeight: r.LogoH, fadeInOnLoad: true);
                         }
                     }
                     else
                     {
                         UpsertRowLogoTarget(r.PosterImg, r.LogoImg, null, r.LogoW, r.LogoH);
-                        _imageCache.ReleaseFrom(r.LogoImg);
+                        _imageCache.ReleaseFrom(r.LogoImg, resetOpacityToZero: true);
                         r.LogoImg.Hide();
                         r.FallbackTitleLbl.Text = updated.Name.ToUpperInvariant();
                         r.FallbackTitleLbl.Show();
@@ -632,7 +648,7 @@ public sealed class HomeCatalogView : View
                 else if (string.IsNullOrWhiteSpace(artUrl))
                 {
                     UpsertRowLogoTarget(r.PosterImg, r.LogoImg, null, r.LogoW, r.LogoH);
-                    _imageCache.ReleaseFrom(r.LogoImg);
+                    _imageCache.ReleaseFrom(r.LogoImg, resetOpacityToZero: true);
                     r.LogoImg.Hide();
                     r.FallbackTitleLbl.Text = updated.Name.ToUpperInvariant();
                     r.FallbackTitleLbl.Show();
@@ -640,7 +656,7 @@ public sealed class HomeCatalogView : View
                 else
                 {
                     UpsertRowLogoTarget(r.PosterImg, r.LogoImg, null, r.LogoW, r.LogoH);
-                    _imageCache.ReleaseFrom(r.LogoImg);
+                    _imageCache.ReleaseFrom(r.LogoImg, resetOpacityToZero: true);
                     r.LogoImg.Hide();
                     r.FallbackTitleLbl.Hide();
                 }
@@ -680,11 +696,14 @@ public sealed class HomeCatalogView : View
                 {
                     var cur = b.ImageTargets[i];
                     b.ImageTargets[i] = (cur.Img, newUrl, cur.IsBackdrop, cur.W, cur.H);
-                    return i < b.HydratedCount;
+                    int cardIdx = i / 2;
+                    return b.HydratedStartCard >= 0 &&
+                           cardIdx >= b.HydratedStartCard &&
+                           cardIdx <= b.HydratedEndCard;
                 }
             }
         }
-        return true;
+        return false;
     }
 
     private void UpsertRowLogoTarget(ImageView posterImg, ImageView logoImg, string? logoUrl, int logoW = 218, int logoH = 62)
@@ -730,18 +749,17 @@ public sealed class HomeCatalogView : View
         var prevUp = rowIdx > 0 ? _rowBindings[rowIdx - 1].ScrollRow.FirstItem : _heroPlayBtn;
         var prevDown = rowIdx + 1 < _rowBindings.Count ? _rowBindings[rowIdx + 1].ScrollRow.FirstItem : null;
 
-        bool hydrate = Math.Abs(rowIdx - _rowsList.FocusedIndex) <= 1;
         bool isLandscape = binding.IsLandscape;
-        int imgW = isLandscape ? 384 : 262;
-        int imgH = isLandscape ? 216 : 390;
-        int logoW = isLandscape ? 260 : 218;
-        int logoH = isLandscape ? 58 : 62;
+        int imgW = isLandscape ? 560 : 264;
+        int imgH = isLandscape ? 640 : 394;
+        int logoW = isLandscape ? 280 : 218;
+        int logoH = isLandscape ? 62 : 62;
         int startIndex = binding.CatalogData?.Items.Count ?? 0;
         for (int k = 0; k < Math.Min(10, newItems.Count); k++)
         {
             var item = newItems[k];
             int? rank = binding.IsRankedTop10 && (startIndex + k) < 10 ? (startIndex + k + 1) : null;
-            var (card, img, logoImg) = CreateNuvioPosterCard(item, rank, hydrateNow: hydrate, isLandscape: isLandscape);
+            var (card, img, logoImg) = CreateNuvioPosterCard(item, rank, hydrateNow: false, isLandscape: isLandscape);
             binding.ScrollRow.AddItem(card);
             var artUrl = isLandscape ? (!string.IsNullOrWhiteSpace(item.Poster) ? item.Poster : item.Background) : item.Poster;
             binding.ImageTargets.Add((img, artUrl, isLandscape, imgW, imgH));
@@ -751,6 +769,10 @@ public sealed class HomeCatalogView : View
 
         binding.ScrollRow.BindVerticalNeighbors(prevUp, prevDown);
         _rowBindings[rowIdx] = binding with { CatalogData = updatedData, LoadMoreSent = false };
+        if (Math.Abs(rowIdx - _rowsList.FocusedIndex) <= 1)
+        {
+            SyncRowVisibleImages(rowIdx);
+        }
     }
 
     /// <summary>Appends newly lazy-loaded catalog rows to the bottom of Home without rebuilding the view tree or losing focus.</summary>
@@ -980,21 +1002,26 @@ public sealed class HomeCatalogView : View
 private void AddContinueWatchingRow(List<WatchProgressEntry> items)
     {
         int rowIdx = _rowBindings.Count;
+        const float containerH = 330f;
+        const float scrollRowH = 298f;
+        const float focusScale = 1.09f;
+
         var container = new View
         {
-            Size = new Size(NuvioThemeTokens.ViewportWidth, 384f),
+            Size = new Size(NuvioThemeTokens.ViewportWidth, containerH),
             BackgroundColor = Color.Transparent
         };
 
-        // Nuvio TV dynamic header: dimmed & closer when unfocused, lifts smoothly & turns bright white when focused
-        var cwHeader = NuvioUiComponents.CreateSectionHeader(L.T("home.continue_watching"), x: 68f, y: 14f, pixelSize: 34f);
+        var headerText = L.T("home.continue_watching");
+        var cwHeader = NuvioUiComponents.CreateSectionHeader(headerText, x: RowPaddingLeft, y: 14f, pixelSize: 31f);
         container.Add(cwHeader);
-        _rowHeaders.Add(new RowHeaderState(cwHeader, unfocusedY: 14f, focusedY: 0f));
+        _rowHeaders.Add(new RowHeaderState(cwHeader, unfocusedY: 14f, focusedY: 0f, NuvioUiComponents.EstimateBoldTextWidth(headerText, 31f)));
 
-        var scrollRow = new NuvioScrollRow(NuvioThemeTokens.ViewportWidth, 328f, itemWidth: 364f, gap: 38f, paddingLeft: 68f, paddingTop: 26f)
+        var scrollRow = new NuvioScrollRow(NuvioThemeTokens.ViewportWidth, scrollRowH, itemWidth: 364f, gap: 32f, paddingLeft: RowPaddingLeft, paddingTop: 24f)
         {
-            Position = new Position(0, 52)
+            Position = new Position(0, 44)
         };
+        scrollRow.Scrolled += (col, _) => OnRowScrolled(rowIdx, col);
         container.Add(scrollRow);
 
         var targets = new List<(ImageView, string?, bool, int, int)>();
@@ -1007,8 +1034,8 @@ private void AddContinueWatchingRow(List<WatchProgressEntry> items)
             focusChildren.Add(tileCard);
         }
 
-        _rowsList.AddEntry(container, 384f, focusChildren.ToArray());
-        _rowBindings.Add(new RowBinding("continue_watching", null, scrollRow, targets, HydratedCount: 0, LoadMoreSent: true, IsRankedTop10: false));
+        _rowsList.AddEntry(container, containerH, focusChildren.ToArray());
+        _rowBindings.Add(new RowBinding("continue_watching", null, scrollRow, targets, HydratedStartCard: -1, HydratedEndCard: -1, LoadMoreSent: true, IsRankedTop10: false, FocusScale: focusScale));
     }
 
     private NuvioFocusableCard BuildContinueWatchingTile(
@@ -1020,7 +1047,7 @@ private void AddContinueWatchingRow(List<WatchProgressEntry> items)
     {
         // Exact Photo 2: Real GPU curved corners directly on ImageView + 3D Nuvio TV depth BoxShadow!
         // NOTE: Do NOT set ClipToBoundingBox on outer card or it clips the GPU BoxShadow!
-        var cardBacking = Color.Black;
+        var cardBacking = NuvioThemeTokens.FromHex("#26262A");
         var card = new NuvioFocusableCard(
             width: 364f,
             height: 248f,
@@ -1028,7 +1055,7 @@ private void AddContinueWatchingRow(List<WatchProgressEntry> items)
             focusedBackground: cardBacking,
             focusRingColor: Color.Transparent,
             cornerRadius: NuvioUiComponents.CardCornerRadius,
-            focusedScale: 1.12f,
+            focusedScale: 1.09f,
             borderless: true,
             enableDepthShadow: true);
         NuvioUiComponents.ApplyRoundedCorners(card, NuvioUiComponents.CardCornerRadius);
@@ -1037,7 +1064,8 @@ private void AddContinueWatchingRow(List<WatchProgressEntry> items)
         {
             Position = new Position(0, 0),
             Size = new Size(364f, 248f),
-            FittingMode = FittingModeType.ScaleToFill
+            FittingMode = FittingModeType.ScaleToFill,
+            Opacity = 0f
         };
         NuvioUiComponents.ApplyRoundedCorners(img, NuvioUiComponents.CardCornerRadius);
         card.Add(img);
@@ -1057,7 +1085,8 @@ private void AddContinueWatchingRow(List<WatchProgressEntry> items)
         {
             Position = new Position(38, 114),
             Size = new Size(288, 66),
-            FittingMode = FittingModeType.ShrinkToFit
+            FittingMode = FittingModeType.ShrinkToFit,
+            Opacity = 0f
         };
         card.Add(cwLogoImg);
         if (!string.IsNullOrWhiteSpace(entry.Logo))
@@ -1109,7 +1138,7 @@ private void AddContinueWatchingRow(List<WatchProgressEntry> items)
             playIcon.Color = Color.White;
             infoLbl.TextColor = Color.White;
             RememberCardFocus(card, rowIdx, colIdx);
-            OnRowEntered(rowIdx);
+            OnRowEntered(rowIdx, colIdx);
             ContinueWatchingFocused?.Invoke(entry);
         };
         card.FocusLost += (_, _) =>
@@ -1152,14 +1181,15 @@ private void AddContinueWatchingRow(List<WatchProgressEntry> items)
     private void AddCatalogRow(CatalogRowData row, bool isRankedTop10)
     {
         int rowIdx = _rowBindings.Count;
-        // Catálogos configurados como landscape no AIOMetadata usam cards editoriais verticais grandes (560x640) estilo Nuvio TV (3 cards na tela + arte limpa + logo + metadados + sinopse)
+        // Catálogos configurados como landscape no AIOMetadata usam cards editoriais verticais grandes (560x640);
+        // catálogos padrão usam 6 cards 264x394 visíveis + 7º card parcial na borda direita (gap 32px, paddingLeft 86px).
         bool isLandscape = row.IsLandscapeRow;
-        float cardW = isLandscape ? 560f : 262f;
-        float cardH = isLandscape ? 640f : 390f;
-        float cardGap = isLandscape ? 28f : 36f;
-        float scrollRowH = isLandscape ? 710f : 494f;
-        float containerH = isLandscape ? 768f : 554f;
-        float focusScale = isLandscape ? 1.05f : 1.13f;
+        float cardW = isLandscape ? 560f : 264f;
+        float cardH = isLandscape ? 640f : 394f;
+        float cardGap = isLandscape ? 28f : 32f;
+        float scrollRowH = isLandscape ? 690f : 444f;
+        float containerH = isLandscape ? 722f : 476f;
+        float focusScale = isLandscape ? 1.05f : 1.09f;
         int imgW = (int)cardW;
         int imgH = (int)cardH;
         int logoW = isLandscape ? 280 : 218;
@@ -1171,16 +1201,17 @@ private void AddContinueWatchingRow(List<WatchProgressEntry> items)
             BackgroundColor = Color.Transparent
         };
 
-        // Nuvio TV dynamic header: rests closer when unfocused, lifts smoothly when a card in this row scales up
-        float headerUnfocusedY = isLandscape ? 14f : 18f;
-        var rowHeader = NuvioUiComponents.CreateSectionHeader(row.Title, x: 68f, y: headerUnfocusedY, width: 1500f, pixelSize: 33f);
+        // Título sobe suavemente (+14px) SOMENTE quando o card ampliado estiver embaixo do texto
+        const float headerUnfocusedY = 14f;
+        var rowHeader = NuvioUiComponents.CreateSectionHeader(row.Title, x: RowPaddingLeft, y: headerUnfocusedY, width: 1500f, pixelSize: 31f);
         container.Add(rowHeader);
-        _rowHeaders.Add(new RowHeaderState(rowHeader, unfocusedY: headerUnfocusedY, focusedY: 0f));
+        _rowHeaders.Add(new RowHeaderState(rowHeader, unfocusedY: headerUnfocusedY, focusedY: 0f, NuvioUiComponents.EstimateBoldTextWidth(row.Title, 31f)));
 
-        var scrollRow = new NuvioScrollRow(NuvioThemeTokens.ViewportWidth, scrollRowH, itemWidth: cardW, gap: cardGap, paddingLeft: 68f, paddingTop: isLandscape ? 24f : 28f)
+        var scrollRow = new NuvioScrollRow(NuvioThemeTokens.ViewportWidth, scrollRowH, itemWidth: cardW, gap: cardGap, paddingLeft: RowPaddingLeft, paddingTop: 24f)
         {
-            Position = new Position(0, 52)
+            Position = new Position(0, 44)
         };
+        scrollRow.Scrolled += (col, _) => OnRowScrolled(rowIdx, col);
         container.Add(scrollRow);
 
         var targets = new List<(ImageView, string?, bool, int, int)>();
@@ -1200,7 +1231,7 @@ private void AddContinueWatchingRow(List<WatchProgressEntry> items)
             card.FocusGained += (_, _) =>
             {
                 RememberCardFocus(card, rowIdx, itemIdx);
-                OnRowEntered(rowIdx);
+                OnRowEntered(rowIdx, itemIdx);
             };
 
             scrollRow.AddItem(card);
@@ -1234,7 +1265,7 @@ private void AddContinueWatchingRow(List<WatchProgressEntry> items)
         {
             seeAllLbl.TextColor = Color.Black;
             RememberCardFocus(seeAll, rowIdx, seeAllColIdx);
-            OnRowEntered(rowIdx);
+            OnRowEntered(rowIdx, seeAllColIdx);
         };
         seeAll.FocusLost += (_, _) => seeAllLbl.TextColor = Color.White;
         seeAll.Activated += (_, _) => SeeAllRequested?.Invoke(row);
@@ -1242,7 +1273,7 @@ private void AddContinueWatchingRow(List<WatchProgressEntry> items)
         focusChildren.Add(seeAll);
 
         _rowsList.AddEntry(container, containerH, focusChildren.ToArray());
-        _rowBindings.Add(new RowBinding(row.Key, row, scrollRow, targets, HydratedCount: 0, LoadMoreSent: false, IsRankedTop10: isRankedTop10, IsLandscape: isLandscape));
+        _rowBindings.Add(new RowBinding(row.Key, row, scrollRow, targets, HydratedStartCard: -1, HydratedEndCard: -1, LoadMoreSent: false, IsRankedTop10: isRankedTop10, FocusScale: focusScale, IsLandscape: isLandscape));
     }
 
     private (NuvioFocusableCard Card, ImageView Img, ImageView LogoImg) CreateNuvioPosterCard(
@@ -1251,9 +1282,9 @@ private void AddContinueWatchingRow(List<WatchProgressEntry> items)
         bool hydrateNow,
         bool isLandscape = false)
     {
-        float cardW = isLandscape ? 560f : 262f;
-        float cardH = isLandscape ? 640f : 390f;
-        float focusScale = isLandscape ? 1.05f : 1.13f;
+        float cardW = isLandscape ? 560f : 264f;
+        float cardH = isLandscape ? 640f : 394f;
+        float focusScale = isLandscape ? 1.05f : 1.09f;
         int imgW = (int)cardW;
         int imgH = (int)cardH;
         int logoW = isLandscape ? 280 : 218;
@@ -1278,17 +1309,19 @@ private void AddContinueWatchingRow(List<WatchProgressEntry> items)
         NuvioUiComponents.ApplyRoundedCorners(card, NuvioUiComponents.CardCornerRadius);
 
         // Recua 1px na base para que o bottomScrim preto cubra 100% da curva inferior sem brilho de anti-aliasing
+        // Inicia com Opacity=0 sobre o fundo cinza (#26262A) para entrar com fade-in suave ao aparecer na tela
         var img = new ImageView
         {
             Position = new Position(0, 0),
             Size = new Size(cardW, cardH - 1f),
-            FittingMode = FittingModeType.ScaleToFill
+            FittingMode = FittingModeType.ScaleToFill,
+            Opacity = 0f
         };
         NuvioUiComponents.ApplyRoundedCorners(img, NuvioUiComponents.CardCornerRadius);
         card.Add(img);
         if (hydrateNow && !string.IsNullOrWhiteSpace(artUrl))
         {
-            _imageCache.LoadInto(img, artUrl, isBackdrop: useBackdrop, desiredWidth: imgW, desiredHeight: imgH);
+            _imageCache.LoadInto(img, artUrl, isBackdrop: useBackdrop, desiredWidth: imgW, desiredHeight: imgH, fadeInOnLoad: true);
         }
 
         if (rankNumber is >= 1 and <= 10)
@@ -1305,7 +1338,7 @@ private void AddContinueWatchingRow(List<WatchProgressEntry> items)
             rankBadge.RaiseToTop();
         }
 
-        float bottomScrimY = isLandscape ? 340f : 250f;
+        float bottomScrimY = isLandscape ? 340f : 254f;
         float bottomScrimH = isLandscape ? 300f : 140f;
         var bottomScrim = PlayerVisualHelper.CreateVerticalGradient(
             0f, bottomScrimY, cardW, bottomScrimH,
@@ -1318,15 +1351,16 @@ private void AddContinueWatchingRow(List<WatchProgressEntry> items)
 
         var logoImg = new ImageView
         {
-            Position = new Position(isLandscape ? 28 : 22, isLandscape ? 434 : 276),
+            Position = new Position(isLandscape ? 28 : 22, isLandscape ? 434 : 278),
             Size = new Size(logoW, logoH),
-            FittingMode = FittingModeType.ShrinkToFit
+            FittingMode = FittingModeType.ShrinkToFit,
+            Opacity = 0f
         };
         card.Add(logoImg);
 
         var titleLbl = new TextLabel
         {
-            Position = new Position(isLandscape ? 28 : 16, isLandscape ? 420 : 304),
+            Position = new Position(isLandscape ? 28 : 16, isLandscape ? 420 : 308),
             Size = new Size(cardW - (isLandscape ? 56f : 32f), isLandscape ? 78 : 36),
             Text = isLandscape ? item.Name : item.Name.ToUpperInvariant(),
             FontFamily = NuvioThemeTokens.PrimaryFontFamily,
@@ -1384,7 +1418,7 @@ private void AddContinueWatchingRow(List<WatchProgressEntry> items)
         var unfocusedCatColor = isLandscape ? new Color(1f, 1f, 1f, 0.78f) : NuvioUiComponents.CardSecondaryUnfocusedColor;
         var catLbl = new TextLabel
         {
-            Position = new Position(isLandscape ? 28 : 16, isLandscape ? 508 : 348),
+            Position = new Position(isLandscape ? 28 : 16, isLandscape ? 508 : 352),
             Size = new Size(cardW - (isLandscape ? 56f : 32f), 26),
             Text = isLandscape ? BuildEditorialMetaLine(item) : BuildCardCategory(item),
             FontFamily = NuvioThemeTokens.PrimaryFontFamily,
@@ -1495,12 +1529,15 @@ private void AddContinueWatchingRow(List<WatchProgressEntry> items)
         return clean.Length <= 135 ? clean : clean[..132].TrimEnd() + "...";
     }
 
-    private void ApplyHeroItem(CatalogItem item, bool animate)
+    private void ApplyHeroItem(CatalogItem item, bool animate, int slideDirection = 1)
     {
         _activeHeroItem = item;
+        float dir = slideDirection >= 0 ? 1f : -1f;
 
         var bgUrl = !string.IsNullOrWhiteSpace(item.Background) ? item.Background : item.Poster;
-        if (!string.IsNullOrWhiteSpace(bgUrl) && !string.Equals(bgUrl, _lastHeroUrl, StringComparison.OrdinalIgnoreCase))
+        bool backdropChanged = !string.IsNullOrWhiteSpace(bgUrl) && !string.Equals(bgUrl, _lastHeroUrl, StringComparison.OrdinalIgnoreCase);
+
+        if (backdropChanged)
         {
             var prevUrl = _heroBackdrop.ResourceUrl;
             _lastHeroUrl = bgUrl!;
@@ -1508,40 +1545,81 @@ private void AddContinueWatchingRow(List<WatchProgressEntry> items)
             {
                 try
                 {
-                    _heroBackdropPrev.PositionY = _heroBackdrop.PositionY;
+                    _heroCrossfadeAnim?.Stop();
+                    _heroCrossfadeAnim?.Dispose();
+
+                    _heroBackdropPrev.Position = new Position(0f, _heroBackdrop.PositionY);
                     _heroBackdropPrev.Opacity = _heroBackdrop.Opacity;
                     _heroBackdropPrev.ResourceUrl = prevUrl;
                     _heroBackdropPrev.Show();
 
-                    _heroCrossfadeAnim?.Stop();
-                    _heroCrossfadeAnim?.Dispose();
-
+                    // Slide + Fade cinematográfico no backdrop e no bloco de título/sinopse (botões permanecem fixos)
+                    _heroBackdrop.PositionX = dir * 82f;
                     _heroBackdrop.Opacity = 0f;
                     _imageCache.LoadInto(_heroBackdrop, bgUrl, isBackdrop: true);
 
-                    _heroContentLayer.Opacity = 0.25f;
-                    _heroCrossfadeAnim = new Animation(520)
+                    _heroTextGroup.PositionX = dir * 68f;
+                    _heroTextGroup.Opacity = 0f;
+
+                    _heroCrossfadeAnim = new Animation(480)
                     {
-                        DefaultAlphaFunction = new AlphaFunction(AlphaFunction.BuiltinFunctions.EaseInOutSine)
+                        DefaultAlphaFunction = new AlphaFunction(new Vector2(0.22f, 1.0f), new Vector2(0.36f, 1.0f))
                     };
+                    _heroCrossfadeAnim.AnimateTo(_heroBackdropPrev, "PositionX", -dir * 68f);
+                    _heroCrossfadeAnim.AnimateTo(_heroBackdropPrev, "Opacity", 0.0f);
+                    _heroCrossfadeAnim.AnimateTo(_heroBackdrop, "PositionX", 0.0f);
                     _heroCrossfadeAnim.AnimateTo(_heroBackdrop, "Opacity", 1.0f);
-                    _heroCrossfadeAnim.AnimateTo(_heroContentLayer, "Opacity", 1.0f, 0, 380);
-                    _heroCrossfadeAnim.Finished += (_, _) => _heroBackdropPrev.Hide();
+                    _heroCrossfadeAnim.AnimateTo(_heroTextGroup, "PositionX", 0.0f, 40, 420);
+                    _heroCrossfadeAnim.AnimateTo(_heroTextGroup, "Opacity", 1.0f, 40, 420);
+                    _heroCrossfadeAnim.Finished += (_, _) =>
+                    {
+                        _heroBackdropPrev.Hide();
+                        _heroBackdropPrev.PositionX = 0f;
+                    };
                     _heroCrossfadeAnim.Play();
                 }
                 catch
                 {
                     _heroBackdropPrev.Hide();
+                    _heroBackdropPrev.PositionX = 0f;
+                    _heroBackdrop.PositionX = 0f;
                     _heroBackdrop.Opacity = 1f;
-                    _heroContentLayer.Opacity = 1f;
+                    _heroTextGroup.PositionX = 0f;
+                    _heroTextGroup.Opacity = 1f;
                     _imageCache.LoadInto(_heroBackdrop, bgUrl, isBackdrop: true);
                 }
             }
             else
             {
                 _heroBackdropPrev.Hide();
+                _heroBackdropPrev.PositionX = 0f;
+                _heroBackdrop.PositionX = 0f;
                 _heroBackdrop.Opacity = 1f;
+                _heroTextGroup.PositionX = 0f;
+                _heroTextGroup.Opacity = 1f;
                 _imageCache.LoadInto(_heroBackdrop, bgUrl, isBackdrop: true);
+            }
+        }
+        else if (animate)
+        {
+            try
+            {
+                _heroCrossfadeAnim?.Stop();
+                _heroCrossfadeAnim?.Dispose();
+                _heroTextGroup.PositionX = dir * 64f;
+                _heroTextGroup.Opacity = 0f;
+                _heroCrossfadeAnim = new Animation(380)
+                {
+                    DefaultAlphaFunction = new AlphaFunction(new Vector2(0.22f, 1.0f), new Vector2(0.36f, 1.0f))
+                };
+                _heroCrossfadeAnim.AnimateTo(_heroTextGroup, "PositionX", 0.0f);
+                _heroCrossfadeAnim.AnimateTo(_heroTextGroup, "Opacity", 1.0f);
+                _heroCrossfadeAnim.Play();
+            }
+            catch
+            {
+                _heroTextGroup.PositionX = 0f;
+                _heroTextGroup.Opacity = 1f;
             }
         }
 
@@ -1577,7 +1655,7 @@ private void AddContinueWatchingRow(List<WatchProgressEntry> items)
     {
         if (_heroSpotlights.Count <= 1) return;
         _heroIndex = (_heroIndex + delta + _heroSpotlights.Count) % _heroSpotlights.Count;
-        ApplyHeroItem(_heroSpotlights[_heroIndex], animate: true);
+        ApplyHeroItem(_heroSpotlights[_heroIndex], animate: true, slideDirection: delta);
         UpdateHeroDotsVisual();
 
         // Ensure the next 2 upcoming spotlights are always warmed in disk cache
@@ -1641,20 +1719,50 @@ private void AddContinueWatchingRow(List<WatchProgressEntry> items)
         _dotsContainer.PositionX = (NuvioThemeTokens.ViewportWidth - totalW) / 2f;
     }
 
-    private void SetActiveRowHeader(int rowIdx)
+    private void SetActiveRowHeader(int rowIdx, int colIdx = -1)
     {
-        if (_activeHeaderRowIdx == rowIdx) return;
-        if (_activeHeaderRowIdx >= 0 && _activeHeaderRowIdx < _rowHeaders.Count)
+        if (_activeHeaderRowIdx != rowIdx && _activeHeaderRowIdx >= 0 && _activeHeaderRowIdx < _rowHeaders.Count)
         {
             var prev = _rowHeaders[_activeHeaderRowIdx];
-            NuvioUiComponents.AnimateSectionHeaderFocus(prev.Label, isFocused: false, prev.UnfocusedY, prev.FocusedY, ref prev.Anim);
+            if (prev.IsActive || prev.IsLifted)
+            {
+                prev.IsActive = false;
+                prev.IsLifted = false;
+                NuvioUiComponents.AnimateSectionHeaderState(prev.Label, isRowActive: false, isLifted: false, prev.UnfocusedY, prev.FocusedY, ref prev.Anim);
+            }
         }
         _activeHeaderRowIdx = rowIdx;
-        if (rowIdx >= 0 && rowIdx < _rowHeaders.Count)
+        if (rowIdx >= 0 && rowIdx < _rowHeaders.Count && rowIdx < _rowBindings.Count)
         {
             var cur = _rowHeaders[rowIdx];
-            NuvioUiComponents.AnimateSectionHeaderFocus(cur.Label, isFocused: true, cur.UnfocusedY, cur.FocusedY, ref cur.Anim);
+            var b = _rowBindings[rowIdx];
+            int effectiveCol = colIdx >= 0 ? colIdx : b.ScrollRow.FocusedIndex;
+            bool shouldLift = RowScrollWindowMath.IsFocusedCardUnderHeader(
+                effectiveCol,
+                b.ScrollRow.TargetScrollOffset,
+                b.ScrollRow.PaddingLeft,
+                b.ScrollRow.ItemWidth,
+                b.ScrollRow.Gap,
+                b.FocusScale,
+                cur.EstimatedTextWidth);
+
+            if (!cur.IsActive || cur.IsLifted != shouldLift)
+            {
+                cur.IsActive = true;
+                cur.IsLifted = shouldLift;
+                NuvioUiComponents.AnimateSectionHeaderState(cur.Label, isRowActive: true, isLifted: shouldLift, cur.UnfocusedY, cur.FocusedY, ref cur.Anim);
+            }
         }
+    }
+
+    private void OnRowScrolled(int rowIdx, int colIdx)
+    {
+        if (rowIdx < 0 || rowIdx >= _rowBindings.Count) return;
+        if (_activeHeaderRowIdx == rowIdx)
+        {
+            SetActiveRowHeader(rowIdx, colIdx);
+        }
+        SyncRowVisibleImages(rowIdx);
     }
 
     private void RestoreHeroExpanded()
@@ -1668,9 +1776,9 @@ private void AddContinueWatchingRow(List<WatchProgressEntry> items)
         AnimateHeroScrollStage(HeroRowsPeekY, rowsBackdropY: HeroRowsPeekY, rowsBackdropOpacity: 0.0f, heroShiftY: 0f, heroOpacity: 1.0f);
     }
 
-    private void OnRowEntered(int rowIdx)
+    private void OnRowEntered(int rowIdx, int colIdx)
     {
-        SetActiveRowHeader(rowIdx);
+        SetActiveRowHeader(rowIdx, colIdx);
         ScheduleHydrateRowsAround(rowIdx);
         if (_rowBindings.Count > 0 && rowIdx >= _rowBindings.Count - 4)
         {
@@ -1723,6 +1831,7 @@ private void AddContinueWatchingRow(List<WatchProgressEntry> items)
             _heroTransitionAnim.AnimateTo(_rowsBackdrop, "PositionY", rowsBackdropY);
             _heroTransitionAnim.AnimateTo(_rowsBackdrop, "Opacity", rowsBackdropOpacity);
             _heroTransitionAnim.AnimateTo(_heroContentLayer, "PositionY", heroShiftY);
+            _heroTransitionAnim.AnimateTo(_heroBackdropPrev, "PositionY", heroShiftY);
             _heroTransitionAnim.AnimateTo(_heroBackdrop, "PositionY", heroShiftY);
             _heroTransitionAnim.AnimateTo(_heroLeftScrim, "PositionY", heroShiftY);
             _heroTransitionAnim.AnimateTo(_heroBottomScrim, "PositionY", 680f + heroShiftY);
@@ -1771,68 +1880,101 @@ private void AddContinueWatchingRow(List<WatchProgressEntry> items)
         _hydrateDebounceTimer.Start();
     }
 
-    private static int GetInitialViewportTargetCount(RowBinding b) =>
-        b.Key.Equals("continue_watching", StringComparison.OrdinalIgnoreCase) ? 12 : 20;
-
-    private void HydrateRowHorizontal(int rowIdx, int colIdx)
+    /// <summary>
+    /// Hidrata apenas a janela horizontal visível da fileira (com fade-in suave a partir do card cinza):
+    /// - Na esquerda: mantém o card parcial já percorrido visível (minVisiblePx=1) e libera assim que sair da tela;
+    /// - Na direita: deixa o card da borda (peek ~58px) em cinza sem consumir RAM até deslizar para dentro da tela
+    ///   (minVisiblePx=96), momento em que a capa aparece com fade-in suave.
+    /// </summary>
+    private void SyncRowVisibleImages(int rowIdx)
     {
         if (rowIdx < 0 || rowIdx >= _rowBindings.Count) return;
         var b = _rowBindings[rowIdx];
-        if (b.HydratedCount >= b.ImageTargets.Count) return;
+        int totalCards = b.ImageTargets.Count / 2;
+        if (totalCards <= 0) return;
 
-        // Todo card reserva exatamente 2 slots contíguos em ImageTargets: [poster/backdrop, clearlogo]
-        const int perCardFactor = 2;
-        int desiredTargets = Math.Min(b.ImageTargets.Count, (colIdx + 8) * perCardFactor);
-        if (desiredTargets <= b.HydratedCount) return;
+        var (firstAny, _) = b.ScrollRow.GetVisibleCardRange(minVisiblePx: 1f);
+        var (_, lastSubstantial) = b.ScrollRow.GetVisibleCardRange(minVisiblePx: 96f);
 
-        for (int t = b.HydratedCount; t < desiredTargets; t++)
+        int desiredStart = firstAny >= 0 ? Math.Clamp(firstAny, 0, totalCards - 1) : 0;
+        int desiredEnd = lastSubstantial >= 0
+            ? Math.Clamp(lastSubstantial, desiredStart, totalCards - 1)
+            : desiredStart;
+
+        int prevStart = b.HydratedStartCard;
+        int prevEnd = b.HydratedEndCard;
+        if (prevStart == desiredStart && prevEnd == desiredEnd) return;
+
+        // 1. Libera texturas GPU dos cards que saíram da janela visível (volta a ficar cinza / 0 RAM)
+        if (prevStart >= 0 && prevEnd >= prevStart)
         {
+            for (int c = prevStart; c <= prevEnd; c++)
+            {
+                if (c >= desiredStart && c <= desiredEnd) continue;
+                ReleaseCardImages(b, c);
+            }
+        }
+
+        // 2. Carrega com fade-in suave (0 -> 1) os novos cards que acabaram de entrar na janela visível
+        for (int c = desiredStart; c <= desiredEnd; c++)
+        {
+            bool alreadyHydrated = prevStart >= 0 && c >= prevStart && c <= prevEnd;
+            if (alreadyHydrated) continue;
+            HydrateCardImages(b, c);
+        }
+
+        _rowBindings[rowIdx] = b with { HydratedStartCard = desiredStart, HydratedEndCard = desiredEnd };
+    }
+
+    private void HydrateCardImages(RowBinding b, int cardIdx)
+    {
+        int baseIdx = cardIdx * 2;
+        for (int offset = 0; offset < 2; offset++)
+        {
+            int t = baseIdx + offset;
+            if (t < 0 || t >= b.ImageTargets.Count) break;
             var (img, url, isBg, w, h) = b.ImageTargets[t];
             if (!string.IsNullOrWhiteSpace(url))
             {
-                _imageCache.LoadInto(img, url, isBackdrop: isBg, desiredWidth: w, desiredHeight: h);
+                _imageCache.LoadInto(img, url, isBackdrop: isBg, desiredWidth: w, desiredHeight: h, fadeInOnLoad: true);
             }
         }
-        _rowBindings[rowIdx] = b with { HydratedCount = desiredTargets };
+    }
+
+    private void ReleaseCardImages(RowBinding b, int cardIdx)
+    {
+        int baseIdx = cardIdx * 2;
+        for (int offset = 0; offset < 2; offset++)
+        {
+            int t = baseIdx + offset;
+            if (t < 0 || t >= b.ImageTargets.Count) break;
+            _imageCache.ReleaseFrom(b.ImageTargets[t].Img, resetOpacityToZero: true);
+        }
     }
 
     private void HydrateRowsAround(int centerRow)
     {
         _lastHydratedRow = centerRow;
         // Pipeline leve para TV/Emulador:
-        // 1) Carrega na GPU apenas os cards visíveis das fileiras [-1 .. +2] (zero preload agressivo de 3 fileiras
-        //    à frente, que congestionava a fila HTTP com servidores lentos e atrasava as capas visíveis).
-        // 2) Solicita enriquecimento TMDB sob demanda (1x por fileira) ao entrar na janela visível,
-        //    garantindo capas verticais limpas em TODAS as fileiras conforme o usuário rola.
-        // 3) Libera texturas distantes (delta < -2 ou delta > 3) para manter a VRAM enxuta.
+        // 1) Carrega na GPU apenas a janela horizontal visível das fileiras [-1 .. +2] com fade-in suave.
+        // 2) Cards nas pontas fora da janela ficam em cinza (0 RAM) e fazem fade-in ao deslizar para a tela.
+        // 3) Libera texturas de fileiras distantes (delta < -2 ou delta > 3) para manter a VRAM enxuta.
         for (int i = 0; i < _rowBindings.Count; i++)
         {
             int delta = i - centerRow;
             var b = _rowBindings[i];
-            int viewportTargets = Math.Min(GetInitialViewportTargetCount(b), b.ImageTargets.Count);
 
             if (delta >= -1 && delta <= 2)
             {
-                if (b.HydratedCount < viewportTargets)
-                {
-                    for (int t = b.HydratedCount; t < viewportTargets; t++)
-                    {
-                        var (img, url, isBg, w, h) = b.ImageTargets[t];
-                        if (!string.IsNullOrWhiteSpace(url))
-                        {
-                            _imageCache.LoadInto(img, url, isBackdrop: isBg, desiredWidth: w, desiredHeight: h);
-                        }
-                    }
-                    _rowBindings[i] = b with { HydratedCount = viewportTargets };
-                }
+                SyncRowVisibleImages(i);
             }
-            else if ((delta < -2 || delta > 3) && b.HydratedCount > 0)
+            else if ((delta < -2 || delta > 3) && b.HydratedStartCard >= 0)
             {
                 foreach (var (img, _, _, _, _) in b.ImageTargets)
                 {
-                    _imageCache.ReleaseFrom(img);
+                    _imageCache.ReleaseFrom(img, resetOpacityToZero: true);
                 }
-                _rowBindings[i] = b with { HydratedCount = 0 };
+                _rowBindings[i] = b with { HydratedStartCard = -1, HydratedEndCard = -1 };
             }
 
             // Pré-enriquece até 3 fileiras à frente para que as capas limpas do TMDB já estejam prontas ao rolar

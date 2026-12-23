@@ -1,10 +1,13 @@
+using Nuvio.Tizen.Core.Utils;
 using Tizen.NUI;
 using Tizen.NUI.BaseComponents;
 
 namespace Nuvio.Tizen.Poc.UI;
 
 /// <summary>
-/// Horizontal pivot-scrolling row for DALi TV D-Pad navigation.
+/// Horizontal windowed-scroll row for DALi TV D-Pad navigation:
+/// keeps the row stationary while moving across visible cards, then smoothly slides
+/// with left/right edge peeking cards once reaching the edge of the visible window.
 /// </summary>
 public sealed class NuvioScrollRow : View
 {
@@ -15,13 +18,20 @@ public sealed class NuvioScrollRow : View
     private readonly float _paddingLeft;
     private Animation? _scrollAnim;
     private float _lastTargetX = float.NaN;
+    private float _targetScrollOffset;
 
     public int FocusedIndex { get; private set; }
+    public float TargetScrollOffset => _targetScrollOffset;
+    public float ItemWidth => _itemWidth;
+    public float Gap => _gap;
+    public float PaddingLeft => _paddingLeft;
     public IReadOnlyList<View> Items => _items;
     public View? FirstItem => _items.Count > 0 ? _items[0] : null;
     public View? LastFocusedItem => _items.Count > 0
         ? _items[Math.Clamp(FocusedIndex, 0, _items.Count - 1)]
         : null;
+
+    public event Action<int, float>? Scrolled;
 
     public NuvioScrollRow(float viewportWidth, float viewportHeight, float itemWidth, float gap = 18f, float paddingLeft = 6f, float paddingTop = 8f, bool clipToBounds = false)
     {
@@ -51,6 +61,7 @@ public sealed class NuvioScrollRow : View
         }
         _items.Clear();
         FocusedIndex = 0;
+        _targetScrollOffset = 0f;
         _lastTargetX = _paddingLeft;
         _track.PositionX = _paddingLeft;
         _track.SizeWidth = SizeWidth;
@@ -91,22 +102,33 @@ public sealed class NuvioScrollRow : View
         }
     }
 
+    public (int First, int Last) GetVisibleCardRange(float minVisiblePx = 1f) =>
+        RowScrollWindowMath.ComputeVisibleCardRange(_targetScrollOffset, _items.Count, SizeWidth, _itemWidth, _gap, _paddingLeft, minVisiblePx);
+
     public void ScrollToIndex(int index, bool animate = true)
     {
         if (index < 0 || index >= _items.Count) return;
         FocusedIndex = index;
-        float totalContentWidth = _items.Count * (_itemWidth + _gap) - _gap + _paddingLeft * 2f;
-        float maxScroll = Math.Max(0f, totalContentWidth - SizeWidth);
-        float desiredOffset = Math.Max(0f, index * (_itemWidth + _gap) - _itemWidth * 0.4f);
-        float targetX = _paddingLeft - Math.Min(desiredOffset, maxScroll);
+        float nextScroll = RowScrollWindowMath.ComputeWindowedScrollOffset(
+            index,
+            _items.Count,
+            _targetScrollOffset,
+            SizeWidth,
+            _itemWidth,
+            _gap,
+            _paddingLeft);
+        _targetScrollOffset = nextScroll;
+        float targetX = _paddingLeft - nextScroll;
         if (!animate)
         {
             _lastTargetX = targetX;
             _scrollAnim?.Stop();
             _track.PositionX = targetX;
+            Scrolled?.Invoke(index, nextScroll);
             return;
         }
         AnimateTrackX(targetX);
+        Scrolled?.Invoke(index, nextScroll);
     }
 
     private void OnItemFocused(int index)
@@ -156,6 +178,8 @@ public sealed class NuvioVerticalList : View
 
     public int FocusedIndex { get; private set; }
     public int Count => _entries.Count;
+    public float DefaultTopPadding { get; set; } = 24f;
+    public float FirstRowTopPadding { get; set; } = 24f;
 
     public NuvioVerticalList(float width, float height, float gap = 14f)
     {
@@ -205,7 +229,7 @@ public sealed class NuvioVerticalList : View
         }
     }
 
-    public void ScrollToIndex(int index, float topPadding = 24f, bool animate = true)
+    public void ScrollToIndex(int index, float? topPadding = null, bool animate = true)
     {
         if (index < 0 || index >= _entries.Count) return;
         FocusedIndex = index;
@@ -214,9 +238,10 @@ public sealed class NuvioVerticalList : View
         // Lift active row above neighboring rows so its Nuvio TV drop shadow never draws under the next section!
         entry.View.RaiseToTop();
 
+        float effectivePad = topPadding ?? (index == 0 ? FirstRowTopPadding : DefaultTopPadding);
         float totalHeight = _nextY;
         float maxScroll = Math.Max(0f, totalHeight - SizeHeight);
-        float desiredTop = Math.Max(0f, entry.TopY - topPadding);
+        float desiredTop = Math.Max(0f, entry.TopY - effectivePad);
         float targetY = -Math.Min(desiredTop, maxScroll);
         if (!animate)
         {
