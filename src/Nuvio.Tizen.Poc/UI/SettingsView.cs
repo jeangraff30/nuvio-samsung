@@ -95,6 +95,7 @@ public sealed class SettingsView : View
             VerticalAlignment = VerticalAlignment.Center,
             Ellipsis = true
         };
+        NuvioUiComponents.ApplyFontWeight(_statusToast, "bold");
         _mainContainer.Add(_statusToast);
 
         // Largura generosa (940px) com pílulas de 820px centralizadas (48px de folga lateral) para nunca cortar escala/sombra!
@@ -462,7 +463,7 @@ public sealed class SettingsView : View
                 normalBackground: NuvioThemeTokens.FromHex("#737690", 0.56f),
                 focusedBackground: NuvioThemeTokens.FromHex("#F2F2F7"),
                 focusRingColor: Color.Transparent,
-                cornerRadius: 22f, focusedScale: 1.04f, borderless: true, enableDepthShadow: true)
+                cornerRadius: 22f, focusedScale: 1.04f, borderless: true, enableDepthShadow: false)
             {
                 Position = new Position(48, 11)
             };
@@ -478,7 +479,7 @@ public sealed class SettingsView : View
                 TextColor = Color.White,
                 VerticalAlignment = VerticalAlignment.Center
             };
-            NuvioUiComponents.ApplyFontWeight(titleLbl, "semibold");
+            NuvioUiComponents.ApplyFontWeight(titleLbl, "bold");
             card.Add(titleLbl);
 
             var subLbl = new TextLabel
@@ -491,6 +492,7 @@ public sealed class SettingsView : View
                 TextColor = new Color(1f, 1f, 1f, 0.72f),
                 VerticalAlignment = VerticalAlignment.Center
             };
+            NuvioUiComponents.ApplyFontWeight(subLbl, "bold");
             card.Add(subLbl);
 
             TextLabel? checkLbl = null;
@@ -583,7 +585,7 @@ public sealed class SettingsView : View
             TextColor = new Color(1f, 1f, 1f, 0.72f),
             VerticalAlignment = VerticalAlignment.Bottom
         };
-        NuvioUiComponents.ApplyFontWeight(lbl, "semibold");
+        NuvioUiComponents.ApplyFontWeight(lbl, "bold");
         var host = new View
         {
             Size = new Size(940, 48),
@@ -605,7 +607,7 @@ public sealed class SettingsView : View
             normalBackground: NuvioThemeTokens.FromHex("#737690", 0.56f),
             focusedBackground: NuvioThemeTokens.FromHex("#F2F2F7"),
             focusRingColor: Color.Transparent,
-            cornerRadius: 32f, focusedScale: 1.04f, borderless: true, enableDepthShadow: true)
+            cornerRadius: 32f, focusedScale: 1.04f, borderless: true, enableDepthShadow: false)
         {
             Position = new Position(48, 10)
         };
@@ -622,7 +624,7 @@ public sealed class SettingsView : View
             VerticalAlignment = VerticalAlignment.Center,
             Ellipsis = true
         };
-        NuvioUiComponents.ApplyFontWeight(titleLbl, "semibold");
+        NuvioUiComponents.ApplyFontWeight(titleLbl, "bold");
         card.Add(titleLbl);
 
         var valLbl = new TextLabel
@@ -637,6 +639,7 @@ public sealed class SettingsView : View
             VerticalAlignment = VerticalAlignment.Center,
             Ellipsis = true
         };
+        NuvioUiComponents.ApplyFontWeight(valLbl, "bold");
         card.Add(valLbl);
 
         TextLabel? chevLbl = null;
@@ -653,6 +656,7 @@ public sealed class SettingsView : View
                 HorizontalAlignment = HorizontalAlignment.Center,
                 VerticalAlignment = VerticalAlignment.Center
             };
+            NuvioUiComponents.ApplyFontWeight(chevLbl, "bold");
             card.Add(chevLbl);
         }
 
