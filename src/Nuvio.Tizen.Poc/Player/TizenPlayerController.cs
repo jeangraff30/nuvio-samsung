@@ -66,6 +66,7 @@ public sealed class TizenPlayerController : IDisposable
     private long _lastPositionMs;
     private long _lastPositionSampleTicks;
     private bool _isSeekInFlight;
+    private bool _resumeAfterSeek;
     private long? _queuedSeekTargetMs;
     private long _seekLockUntilTicks;
     private long _seekLockTargetMs;
@@ -1126,9 +1127,16 @@ public sealed class TizenPlayerController : IDisposable
         });
     }
 
-    public void SeekToMs(long positionMs)
+    public void SeekToMs(long positionMs, bool resumeAfterSeek = false)
     {
-        UiThreadDispatcher.Post(() => ExecuteCoalescedSeekOnUi(positionMs));
+        UiThreadDispatcher.Post(() =>
+        {
+            if (resumeAfterSeek)
+            {
+                _resumeAfterSeek = true;
+            }
+            ExecuteCoalescedSeekOnUi(positionMs);
+        });
     }
 
     private void ExecuteCoalescedSeekOnUi(long positionMs)
@@ -1161,8 +1169,25 @@ public sealed class TizenPlayerController : IDisposable
         EmitSubtitleIfChanged();
         EmitTelemetryNow();
 
-        if (_isEmulatorPreview || _player is null) return;
-        if (_player.State is not (PlayerState.Playing or PlayerState.Paused or PlayerState.Ready)) return;
+        if (_isEmulatorPreview || _player is null)
+        {
+            if (_isEmulatorPreview && _resumeAfterSeek)
+            {
+                _resumeAfterSeek = false;
+                if (_previewPaused)
+                {
+                    _previewPaused = false;
+                    ManualPauseChanged?.Invoke(false);
+                    EmitTelemetryNow();
+                }
+            }
+            return;
+        }
+        if (_player.State is not (PlayerState.Playing or PlayerState.Paused or PlayerState.Ready))
+        {
+            _resumeAfterSeek = false;
+            return;
+        }
 
         if (_isSeekInFlight)
         {
@@ -1295,7 +1320,28 @@ public sealed class TizenPlayerController : IDisposable
                 _isSeekInFlight = false;
                 _queuedSeekTargetMs = null;
                 _seekLockUntilTicks = Environment.TickCount64 + 1500;
-                EmitTelemetryNow();
+                bool shouldResume = _resumeAfterSeek;
+                _resumeAfterSeek = false;
+                if (shouldResume && _isInPlaybackMode)
+                {
+                    UiThreadDispatcher.Post(() =>
+                    {
+                        try
+                        {
+                            if (_player is not null && _player.State is PlayerState.Paused or PlayerState.Ready)
+                            {
+                                _player.Start();
+                                ManualPauseChanged?.Invoke(false);
+                            }
+                        }
+                        catch { }
+                        EmitTelemetryNow();
+                    });
+                }
+                else
+                {
+                    EmitTelemetryNow();
+                }
             }
         }
     }

@@ -2,6 +2,7 @@ using Nuvio.Tizen.Core.Diagnostics;
 using Nuvio.Tizen.Core.Localization;
 using Nuvio.Tizen.Core.Models;
 using Nuvio.Tizen.Core.Subtitles;
+using Nuvio.Tizen.Core.Utils;
 using Nuvio.Tizen.Poc.Player;
 using Nuvio.Tizen.Poc.Theme;
 using Nuvio.Tizen.Poc.UI.Player;
@@ -144,7 +145,6 @@ public sealed class PlayerOverlayView : View
     private readonly global::Tizen.NUI.Timer _hudTimer;
     private readonly global::Tizen.NUI.Timer _postPlayTimer;
     private readonly global::Tizen.NUI.Timer _scrubTickTimer;
-    private readonly global::Tizen.NUI.Timer _scrubCommitTimer;
 
     private StreamPlaybackRequest? _activeRequest;
     private MetaDetail? _currentMeta;
@@ -177,26 +177,15 @@ public sealed class PlayerOverlayView : View
     private int _postPlaySecondsLeft;
     private View? _lastPopoverTriggerBtn;
 
-    // Smooth continuous scrubbing state (30 FPS visual scrub + single native seek on release)
+    // Smooth stepped shuttle scrubbing state (1x → 2x → 3x → 4x → 5x, commit on OK/Play, cancel on Back)
     private string _lastElapsedRendered = string.Empty;
     private string _lastRemainingRendered = string.Empty;
-    private string _lastMiniDeltaRendered = string.Empty;
-    private string _lastMiniTimeRendered = string.Empty;
     private long _lastScrubTouchTicks;
-    private bool _isScrubbing;
-    private bool _isContinuousScrub;
-    private bool _scrubKeyHeld;
-    private bool _scrubRepeatSeen;
-    private int _scrubDir;
-    private long _scrubOriginMs;
-    private double _scrubTargetMs;
-    private long _scrubPressStartTicks;
-    private long _scrubContinuousStartTicks;
-    private long _scrubLastTickTicks;
-    private long _scrubLastKeyDownTicks;
+    private readonly ScrubShuttleController _shuttle = new();
 
     public bool IsSidePanelOpen => _popover.IsOpen;
     public bool IsHudVisible => _hudVisible;
+    public bool IsScrubbing => _shuttle.IsActive;
     public bool IsLoadingVisible => _loadingOverlay.Visibility;
     public bool IsPauseOverlayVisible => false; // Minimalist Nuvio TV pause uses the clean HUD itself
     public bool IsNextEpisodeVisible => _postPlayCard.Visibility || _postPlayRecsOverlay.Visibility || _stillWatchingOverlay.IsOpen;
@@ -504,7 +493,7 @@ public sealed class PlayerOverlayView : View
             _scrubberThumb.Size = new Size(18, 18);
             _scrubberThumb.CornerRadius = NuvioThemeTokens.UniformRadius(9f);
             _scrubberThumb.PositionY = 6f;
-            CommitScrubIfActive();
+            CommitScrubIfActive(resumePlayback: _shuttle.WasPlayingBeforeScrub);
         };
         _scrubberFocusView.KeyEvent += OnScrubberKeyEvent;
         _mainBarGroup.Add(_scrubberFocusView);
@@ -512,7 +501,7 @@ public sealed class PlayerOverlayView : View
         _elapsedTimeLabel = new TextLabel
         {
             Position = new Position(76, 926),
-            Size = new Size(460, 28),
+            Size = new Size(560, 28),
             Text = "00:00  ▶",
             FontFamily = NuvioThemeTokens.PrimaryFontFamily,
             PixelSize = 20f,
@@ -871,18 +860,10 @@ public sealed class PlayerOverlayView : View
         _scrubTickTimer = new global::Tizen.NUI.Timer(33u);
         _scrubTickTimer.Tick += (_, _) => OnScrubTick();
 
-        _scrubCommitTimer = new global::Tizen.NUI.Timer(240u);
-        _scrubCommitTimer.Tick += (_, _) =>
-        {
-            _scrubCommitTimer.Stop();
-            CommitScrubIfActive();
-            return false;
-        };
-
         _hudTimer = new global::Tizen.NUI.Timer(1000u);
         _hudTimer.Tick += (_, _) =>
         {
-            if (!_hudVisible || _popover.IsOpen || _trayTab != TrayTab.None || _player.IsPaused || _isScrubbing)
+            if (!_hudVisible || _popover.IsOpen || _trayTab != TrayTab.None || _player.IsPaused || _shuttle.IsActive)
             {
                 return true;
             }
@@ -1177,7 +1158,7 @@ public sealed class PlayerOverlayView : View
 
     public void HideHud()
     {
-        CommitScrubIfActive();
+        CommitScrubIfActive(resumePlayback: _shuttle.WasPlayingBeforeScrub);
         _popover.Close(notifyCaller: false);
         CloseTray(restoreScrubberFocus: false);
         _hudVisible = false;
@@ -1244,59 +1225,45 @@ public sealed class PlayerOverlayView : View
         _seekOverlayTimer.Start();
     }
 
-    public void HandleSeekKeyDown(int dir, int tapStepMs = 10_000)
+    public void HandleSeekKeyDown(int dir, bool allowKeyRepeat = false)
     {
         if (dir == 0 || _loadingOverlay.Visibility || _postPlayRecsOverlay.Visibility) return;
         TouchInteraction();
 
+        bool wasActive = _shuttle.IsActive;
         long now = Environment.TickCount64;
+        long curPos = Math.Max(0L, _player.LastPositionMs);
         long dur = Math.Max(0L, _player.DurationMs);
-        long maxPos = dur > 1000 ? dur - 1000 : (dur > 0 ? dur : long.MaxValue);
+        bool isPlaying = _player.IsPlaying;
 
-        // Repetição contínua do controle enquanto o botão segue pressionado
-        if (_isScrubbing && _scrubKeyHeld && _scrubDir == dir)
+        if (!_shuttle.HandlePress(dir, curPos, dur, isPlaying, now, allowKeyRepeat))
         {
-            _scrubLastKeyDownTicks = now;
-            if (!_scrubRepeatSeen)
-            {
-                _scrubRepeatSeen = true;
-                EnterContinuousScrubMode(now);
-            }
             return;
         }
 
-        // Início de um novo scrub ou novo toque rápido empilhado
-        bool continuingStackedTap = _isScrubbing && !_isContinuousScrub;
-        if (!_isScrubbing)
-        {
-            _isScrubbing = true;
-            _scrubOriginMs = Math.Max(0L, _player.LastPositionMs);
-            _scrubTargetMs = _scrubOriginMs;
-        }
+        _seekOverlay.Hide();
+        _seekOverlayTimer.Stop();
 
-        // Se estava correndo para um lado e inverteu direto para o outro
-        bool reversedWhileContinuous = _isContinuousScrub && _scrubDir != dir;
-        _scrubDir = dir;
-        _scrubKeyHeld = true;
-        _scrubLastKeyDownTicks = now;
-        _scrubLastTickTicks = now;
-        _scrubCommitTimer.Stop();
-
-        if (reversedWhileContinuous)
+        if (!wasActive)
         {
-            _scrubContinuousStartTicks = now;
-            _scrubRepeatSeen = true;
-        }
-        else
-        {
-            _scrubRepeatSeen = false;
-            _scrubPressStartTicks = now;
-            _scrubTargetMs = Math.Clamp(_scrubTargetMs + dir * (double)tapStepMs, 0.0, maxPos);
-
-            if (!continuingStackedTap)
+            // Pausa o vídeo suavemente enquanto percorre a linha do tempo em 1x..5x
+            if (isPlaying)
             {
-                _isContinuousScrub = false;
+                _player.Pause();
             }
+
+            if (!_hudVisible)
+            {
+                ShowHud();
+            }
+            else
+            {
+                FocusManager.Instance.SetCurrentFocusView(_scrubberFocusView);
+            }
+        }
+        else if (!_hudVisible)
+        {
+            ShowHud();
         }
 
         RenderCurrentScrubFeedback();
@@ -1309,22 +1276,10 @@ public sealed class PlayerOverlayView : View
 
     public void HandleSeekKeyUp()
     {
-        if (!_isScrubbing) return;
-        _scrubKeyHeld = false;
-        _scrubTickTimer.Stop();
-
-        if (_isContinuousScrub)
-        {
-            // Soltou após correr na barra: aplica o seek imediatamente (0ms)
-            CommitScrubIfActive();
-        }
-        else
-        {
-            // Toque curto: aguarda 240ms para empilhar múltiplos toques (+10s, +20s, +30s)
-            _scrubCommitTimer.Stop();
-            _scrubCommitTimer.Start();
-        }
+        _shuttle.HandleKeyUp();
     }
+
+    public void CommitScrub(bool resumePlayback = true) => CommitScrubIfActive(resumePlayback);
 
     public bool HandleBackKey()
     {
@@ -1333,7 +1288,7 @@ public sealed class PlayerOverlayView : View
         {
             return false;
         }
-        if (_isScrubbing)
+        if (_shuttle.IsActive)
         {
             CancelScrub();
             return true;
@@ -1393,13 +1348,13 @@ public sealed class PlayerOverlayView : View
         UpdateLetterboxBars(snap);
 
         // Update Nuvio TV timeline & timestamps when HUD is visible (without overriding active scrub)
-        if (_hudVisible && !_isScrubbing)
+        if (_hudVisible && !_shuttle.IsActive)
         {
             long pos = Math.Max(0, snap.PositionMs);
             long dur = Math.Max(0, snap.DurationMs);
-            RenderScrubberVisual(pos, dur, snap.BufferedPositionMs, scrubDeltaMs: null, speedLabel: null);
+            RenderScrubberVisual(pos, dur, snap.BufferedPositionMs, scrubDeltaMs: null, scrubDir: 0, speedLabel: null);
         }
-        else if (_hudVisible && _isScrubbing && snap.DurationMs > 0)
+        else if (_hudVisible && _shuttle.IsActive && snap.DurationMs > 0)
         {
             double bufFrac = Math.Clamp((double)snap.BufferedPositionMs / snap.DurationMs, 0.0, 1.0);
             _scrubberBuffered.SizeWidth = (float)(1770.0 * bufFrac);
@@ -1990,150 +1945,61 @@ public sealed class PlayerOverlayView : View
         _episodesPillBtn.KeyEvent += OnPillUp;
     }
 
-    private void EnterContinuousScrubMode(long now)
-    {
-        if (_isContinuousScrub) return;
-        _isContinuousScrub = true;
-        _scrubContinuousStartTicks = now;
-        _scrubLastTickTicks = now;
-        _scrubCommitTimer.Stop();
-        _seekOverlay.Hide();
-        _seekOverlayTimer.Stop();
-
-        if (!_hudVisible)
-        {
-            ShowHud();
-        }
-        else
-        {
-            FocusManager.Instance.SetCurrentFocusView(_scrubberFocusView);
-        }
-
-        RenderCurrentScrubFeedback();
-    }
-
     private bool OnScrubTick()
     {
-        if (!_isScrubbing)
+        if (!_shuttle.IsActive)
         {
             _scrubTickTimer.Stop();
             return false;
         }
 
         long now = Environment.TickCount64;
-
-        // Watchdog de segurança caso KeyUp não chegue (ex.: HUD estava oculto e Program.cs não encaminhou KeyUp)
-        long silenceMs = now - _scrubLastKeyDownTicks;
-        if (!_scrubKeyHeld ||
-            (_scrubRepeatSeen && silenceMs >= 260) ||
-            (!_scrubRepeatSeen && silenceMs >= 460))
+        long dur = Math.Max(0L, _player.DurationMs);
+        var (stillActive, hitBoundary) = _shuttle.AdvanceTick(now, dur);
+        if (!stillActive)
         {
-            _scrubKeyHeld = false;
             _scrubTickTimer.Stop();
-            CommitScrubIfActive();
             return false;
         }
-
-        // Ativa corrida suave após 300ms segurando mesmo antes do 1º key-repeat do Tizen
-        if (!_isContinuousScrub && (now - _scrubPressStartTicks) >= 300)
-        {
-            EnterContinuousScrubMode(now);
-        }
-
-        if (!_isContinuousScrub)
-        {
-            return true;
-        }
-
-        double dtSec = Math.Clamp((now - _scrubLastTickTicks) / 1000.0, 0.008, 0.12);
-        _scrubLastTickTicks = now;
-
-        long dur = Math.Max(0L, _player.DurationMs);
-        double heldSec = Math.Max(0.0, (now - _scrubContinuousStartTicks) / 1000.0);
-        double speedMsPerSec = ComputeScrubVelocityMsPerSec(dur, heldSec);
-
-        long maxPos = dur > 1000 ? dur - 1000 : (dur > 0 ? dur : long.MaxValue);
-        _scrubTargetMs = Math.Clamp(_scrubTargetMs + _scrubDir * speedMsPerSec * dtSec, 0.0, maxPos);
 
         if (now - _lastScrubTouchTicks >= 500)
         {
             _lastScrubTouchTicks = now;
             TouchInteraction();
         }
-        RenderCurrentScrubFeedback(speedMsPerSec);
+
+        RenderCurrentScrubFeedback();
+
+        if (hitBoundary)
+        {
+            CommitScrubIfActive(resumePlayback: _shuttle.WasPlayingBeforeScrub);
+            return false;
+        }
+
         return true;
     }
 
-    private static double ComputeScrubVelocityMsPerSec(long durationMs, double heldSec)
+    private void RenderCurrentScrubFeedback()
     {
-        // Curva progressiva suave (padrão Nuvio TV / Netflix / YouTube TV) proporcional à duração
-        double s1 = durationMs > 0 ? Math.Clamp(durationMs * 0.015, 25_000, 60_000) : 30_000;
-        double s2 = durationMs > 0 ? Math.Clamp(durationMs * 0.045, 75_000, 180_000) : 90_000;
-        double s3 = durationMs > 0 ? Math.Clamp(durationMs * 0.100, 180_000, 420_000) : 240_000;
-        double s4 = durationMs > 0 ? Math.Clamp(durationMs * 0.180, 360_000, 720_000) : 480_000;
-
-        static double Lerp(double a, double b, double t) => a + (b - a) * Math.Clamp(t, 0.0, 1.0);
-
-        if (heldSec < 1.2) return Lerp(s1, s2, heldSec / 1.2);
-        if (heldSec < 2.8) return Lerp(s2, s3, (heldSec - 1.2) / 1.6);
-        if (heldSec < 4.8) return Lerp(s3, s4, (heldSec - 2.8) / 2.0);
-        return s4;
-    }
-
-    private void RenderCurrentScrubFeedback(double speedMsPerSec = 0)
-    {
-        long targetPos = (long)Math.Round(_scrubTargetMs);
+        long targetPos = (long)Math.Round(_shuttle.TargetMs);
         long dur = Math.Max(0L, _player.DurationMs);
-        long deltaMs = targetPos - _scrubOriginMs;
-
-        if (_hudVisible)
-        {
-            string? speedTag = null;
-            if (_isContinuousScrub && speedMsPerSec > 0)
-            {
-                int mult = Math.Max(2, (int)Math.Round(speedMsPerSec / 1000.0));
-                speedTag = $"{mult}x";
-            }
-            RenderScrubberVisual(targetPos, dur, _lastSnap?.BufferedPositionMs ?? 0L, deltaMs, speedTag);
-            return;
-        }
-
-        // Toque rápido com HUD oculto: atualiza a pill discreta de seek sem re-layout redundante
-        int deltaSec = (int)Math.Round(deltaMs / 1000.0);
-        string deltaStr = deltaSec >= 0 ? $"+{deltaSec}s" : $"{deltaSec}s";
-        string timeStr = $"{FormatTime(targetPos)} / {FormatTime(dur)}";
-        if (!string.Equals(_lastMiniDeltaRendered, deltaStr, StringComparison.Ordinal))
-        {
-            _lastMiniDeltaRendered = deltaStr;
-            _seekDeltaLabel.Text = deltaStr;
-        }
-        if (!string.Equals(_lastMiniTimeRendered, timeStr, StringComparison.Ordinal))
-        {
-            _lastMiniTimeRendered = timeStr;
-            _seekMiniTimeLabel.Text = timeStr;
-        }
-        if (dur > 0)
-        {
-            _seekMiniPlayed.SizeWidth = (float)(648.0 * Math.Clamp((double)targetPos / dur, 0.0, 1.0));
-        }
-        if (!_seekOverlay.Visibility) _seekOverlay.Show();
-        _seekOverlayTimer.Stop();
-        _seekOverlayTimer.Start();
+        long deltaMs = targetPos - _shuttle.OriginMs;
+        RenderScrubberVisual(targetPos, dur, _lastSnap?.BufferedPositionMs ?? 0L, deltaMs, _shuttle.Direction, _shuttle.SpeedLabel);
     }
 
-    private void RenderScrubberVisual(long pos, long dur, long bufferedPos, long? scrubDeltaMs, string? speedLabel)
+    private void RenderScrubberVisual(long pos, long dur, long bufferedPos, long? scrubDeltaMs, int scrubDir, string? speedLabel)
     {
         long rem = Math.Max(0L, dur - pos);
 
         string elapsedText;
         if (scrubDeltaMs is { } delta)
         {
-            string arrow = delta >= 0 ? "⏩" : "⏪";
+            string arrow = (scrubDir != 0 ? scrubDir : (delta >= 0 ? 1 : -1)) >= 0 ? "⏩" : "⏪";
             string sign = delta >= 0 ? "+" : "-";
             string deltaFmt = FormatTime(Math.Abs(delta));
             elapsedText = string.IsNullOrEmpty(speedLabel)
                 ? $"{FormatTime(pos)}  {arrow} {sign}{deltaFmt}"
-                : $"{FormatTime(pos)}  {arrow} {sign}{deltaFmt} ({speedLabel})";
+                : $"{FormatTime(pos)}  {arrow} {speedLabel}  {sign}{deltaFmt}";
         }
         else
         {
@@ -2164,37 +2030,43 @@ public sealed class PlayerOverlayView : View
         }
     }
 
-    private void CommitScrubIfActive()
+    private void CommitScrubIfActive(bool resumePlayback = true)
     {
-        if (!_isScrubbing) return;
-        long targetPos = (long)Math.Round(_scrubTargetMs);
+        if (!_shuttle.IsActive) return;
+        long targetPos = (long)Math.Round(_shuttle.TargetMs);
         ResetScrubState();
-        _player.SeekToMs(targetPos);
+        _player.SeekToMs(targetPos, resumeAfterSeek: resumePlayback);
+        long dur = Math.Max(0L, _player.DurationMs);
+        if (_hudVisible)
+        {
+            RenderScrubberVisual(targetPos, dur, _lastSnap?.BufferedPositionMs ?? 0L, null, 0, null);
+        }
         TouchInteraction();
     }
 
     private void CancelScrub()
     {
-        if (!_isScrubbing) return;
-        long originPos = _scrubOriginMs;
+        if (!_shuttle.IsActive) return;
+        long originPos = _shuttle.OriginMs;
+        bool wasPlaying = _shuttle.WasPlayingBeforeScrub;
         long dur = Math.Max(0L, _player.DurationMs);
         ResetScrubState();
         _seekOverlay.Hide();
         if (_hudVisible)
         {
-            RenderScrubberVisual(originPos, dur, _lastSnap?.BufferedPositionMs ?? 0L, null, null);
+            RenderScrubberVisual(originPos, dur, _lastSnap?.BufferedPositionMs ?? 0L, null, 0, null);
         }
+        if (wasPlaying)
+        {
+            _player.Resume();
+        }
+        TouchInteraction();
     }
 
     private void ResetScrubState()
     {
         _scrubTickTimer.Stop();
-        _scrubCommitTimer.Stop();
-        _isScrubbing = false;
-        _isContinuousScrub = false;
-        _scrubKeyHeld = false;
-        _scrubRepeatSeen = false;
-        _scrubDir = 0;
+        _shuttle.Reset();
     }
 
     private bool OnScrubberKeyEvent(object source, KeyEventArgs e)
@@ -2205,7 +2077,7 @@ public sealed class PlayerOverlayView : View
         {
             if (e.Key.State == Key.StateType.Down)
             {
-                HandleSeekKeyDown(k == "Right" ? 1 : -1, tapStepMs: 10_000);
+                HandleSeekKeyDown(k == "Right" ? 1 : -1);
                 return true;
             }
             if (e.Key.State == Key.StateType.Up)
@@ -2221,9 +2093,9 @@ public sealed class PlayerOverlayView : View
 
         if (k is "Return" or "KP_Enter" or "Enter" or "Select")
         {
-            if (_isScrubbing)
+            if (_shuttle.IsActive)
             {
-                CommitScrubIfActive();
+                CommitScrubIfActive(resumePlayback: true);
                 return true;
             }
             _player.TogglePlayPause();
