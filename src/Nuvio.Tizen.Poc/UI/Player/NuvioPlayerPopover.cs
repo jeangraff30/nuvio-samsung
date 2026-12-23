@@ -27,7 +27,10 @@ public sealed class NuvioPlayerPopover : View
         SubtitlesLanguage,
         SubtitlesStyle,
         Audio,
-        Sources
+        Sources,
+        VideoOptions,
+        VideoSpeed,
+        VideoAspect
     }
 
     private sealed record PopoverEntry(
@@ -58,6 +61,7 @@ public sealed class NuvioPlayerPopover : View
     private IReadOnlyList<AddonStreamItem> _streams = Array.Empty<AddonStreamItem>();
     private SubtitleStyleConfig _subStyle = new(36, "#FFFFFF", 0.0f, false, true, "#000000", 1.0f, 6);
     private string _activeStreamKey = string.Empty;
+    private string? _lastAutoSyncFeedback;
     private Animation? _scrollAnim;
 
     public bool IsOpen => Visibility && _mode != PopoverMode.None;
@@ -66,6 +70,8 @@ public sealed class NuvioPlayerPopover : View
     public event Action? Closed;
     public event Action<AddonStreamItem>? SourceSelected;
     public event Action<SubtitleStyleConfig>? StyleChanged;
+    public event Action<float>? PlaybackSpeedSelected;
+    public event Action<int>? AspectModeSelected;
     public event Action? InteractionTouched;
 
     public NuvioPlayerPopover()
@@ -153,12 +159,24 @@ public sealed class NuvioPlayerPopover : View
         RebuildCurrentMode();
     }
 
+    public void OpenVideoOptions()
+    {
+        _mode = PopoverMode.VideoOptions;
+        RebuildCurrentMode();
+    }
+
     public bool HandleBack()
     {
         if (!IsOpen) return false;
         if (_mode is PopoverMode.SubtitlesLanguage or PopoverMode.SubtitlesStyle)
         {
             _mode = PopoverMode.SubtitlesRoot;
+            RebuildCurrentMode();
+            return true;
+        }
+        if (_mode is PopoverMode.VideoSpeed or PopoverMode.VideoAspect)
+        {
+            _mode = PopoverMode.VideoOptions;
             RebuildCurrentMode();
             return true;
         }
@@ -200,6 +218,18 @@ public sealed class NuvioPlayerPopover : View
                 _headerLabel.Text = L.T("player.sources_addons");
                 BuildSourcesEntries(entries);
                 break;
+            case PopoverMode.VideoOptions:
+                _headerLabel.Text = L.T("player.video_options");
+                BuildVideoOptionsEntries(entries);
+                break;
+            case PopoverMode.VideoSpeed:
+                _headerLabel.Text = L.T("player.playback_speed");
+                BuildVideoSpeedEntries(entries);
+                break;
+            case PopoverMode.VideoAspect:
+                _headerLabel.Text = L.T("player.aspect_ratio");
+                BuildVideoAspectEntries(entries);
+                break;
         }
 
         RenderEntries(entries);
@@ -233,7 +263,7 @@ public sealed class NuvioPlayerPopover : View
             }));
 
         entries.Add(new PopoverEntry(
-            Title: "Desativado",
+            Title: L.T("common.disabled"),
             Subtitle: null,
             Badge: null,
             IsChecked: !isSubOn,
@@ -246,7 +276,7 @@ public sealed class NuvioPlayerPopover : View
             }));
 
         entries.Add(new PopoverEntry(
-            Title: "Idioma",
+            Title: L.T("player.sub_language"),
             Subtitle: activeLangDisplay,
             Badge: null,
             IsChecked: false,
@@ -259,7 +289,7 @@ public sealed class NuvioPlayerPopover : View
             }));
 
         entries.Add(new PopoverEntry(
-            Title: "Estilo",
+            Title: L.T("player.sub_style"),
             Subtitle: styleDisplay,
             Badge: null,
             IsChecked: false,
@@ -275,7 +305,7 @@ public sealed class NuvioPlayerPopover : View
     private void BuildSubtitlesLanguageEntries(List<PopoverEntry> entries)
     {
         entries.Add(new PopoverEntry(
-            Title: "‹ Voltar para Legendas",
+            Title: L.T("player.sub_back"),
             Subtitle: null,
             Badge: null,
             IsChecked: false,
@@ -309,7 +339,7 @@ public sealed class NuvioPlayerPopover : View
             var badge = t.IsForced ? "FORCED" : (TrackLanguageHelper.IsSdhIndicator(t.Label) ? "CC" : null);
             entries.Add(new PopoverEntry(
                 Title: pretty,
-                Subtitle: "Embutida no arquivo",
+                Subtitle: L.T("player.sub_embedded"),
                 Badge: badge,
                 IsChecked: selEmb == idx && selExt < 0,
                 HasChevron: false,
@@ -360,8 +390,8 @@ public sealed class NuvioPlayerPopover : View
         if (sortedEmb.Count == 0 && sortedExt.Count == 0)
         {
             entries.Add(new PopoverEntry(
-                Title: "Nenhuma legenda disponível",
-                Subtitle: "Este stream não possui legendas",
+                Title: L.T("player.sub_none"),
+                Subtitle: L.T("player.sub_none_desc"),
                 Badge: null,
                 IsChecked: false,
                 HasChevron: false,
@@ -373,7 +403,7 @@ public sealed class NuvioPlayerPopover : View
     private void BuildSubtitlesStyleEntries(List<PopoverEntry> entries)
     {
         entries.Add(new PopoverEntry(
-            Title: "‹ Voltar para Legendas",
+            Title: L.T("player.sub_back"),
             Subtitle: null,
             Badge: null,
             IsChecked: false,
@@ -390,8 +420,8 @@ public sealed class NuvioPlayerPopover : View
         bool isYellow = _subStyle.ColorHex.Equals("#FFD60A", StringComparison.OrdinalIgnoreCase);
 
         entries.Add(new PopoverEntry(
-            Title: "Fundo transparente",
-            Subtitle: "Branco com contorno (padrão Nuvio TV)",
+            Title: L.T("player.sub_transparent"),
+            Subtitle: L.T("player.sub_transparent_desc"),
             Badge: null,
             IsChecked: isTransparentBg,
             HasChevron: false,
@@ -404,8 +434,8 @@ public sealed class NuvioPlayerPopover : View
             }));
 
         entries.Add(new PopoverEntry(
-            Title: "Fundo escuro translúcido",
-            Subtitle: "Alto contraste para cenas claras",
+            Title: L.T("player.sub_dark_bg"),
+            Subtitle: L.T("player.sub_dark_bg_desc"),
             Badge: null,
             IsChecked: isDarkBg,
             HasChevron: false,
@@ -418,8 +448,8 @@ public sealed class NuvioPlayerPopover : View
             }));
 
         entries.Add(new PopoverEntry(
-            Title: "Amarelo cinema",
-            Subtitle: "Texto amarelo sem caixa de fundo",
+            Title: L.T("player.sub_yellow"),
+            Subtitle: L.T("player.sub_yellow_desc"),
             Badge: null,
             IsChecked: isYellow,
             HasChevron: false,
@@ -433,8 +463,8 @@ public sealed class NuvioPlayerPopover : View
 
         int nextSize = _subStyle.FontSize >= 46 ? 30 : _subStyle.FontSize + 6;
         entries.Add(new PopoverEntry(
-            Title: $"Tamanho do texto ({_subStyle.FontSize}px)",
-            Subtitle: "Clique para alternar tamanho",
+            Title: L.F("player.sub_font_size", _subStyle.FontSize),
+            Subtitle: L.T("player.sub_font_size_hint"),
             Badge: null,
             IsChecked: false,
             HasChevron: false,
@@ -446,10 +476,31 @@ public sealed class NuvioPlayerPopover : View
                 RebuildCurrentMode();
             }));
 
+        entries.Add(new PopoverEntry(
+            Title: L.T("player.sub_auto_sync"),
+            Subtitle: !string.IsNullOrWhiteSpace(_lastAutoSyncFeedback) ? _lastAutoSyncFeedback : L.T("player.sub_auto_sync_hint"),
+            Badge: "AUTO",
+            IsChecked: false,
+            HasChevron: false,
+            PrecededByDivider: true,
+            OnSelect: () =>
+            {
+                if (_player is not null)
+                {
+                    var res = _player.AutoSyncExternalSubtitle();
+                    _lastAutoSyncFeedback = res.Message;
+                    if (res.Success && _lastSnap is not null)
+                    {
+                        _lastSnap = _lastSnap with { SubtitleDelayMs = res.AppliedDelayMs };
+                    }
+                }
+                RebuildCurrentMode();
+            }));
+
         int delayMs = _lastSnap?.SubtitleDelayMs ?? 0;
         entries.Add(new PopoverEntry(
-            Title: "Sincronia: -0,5s",
-            Subtitle: $"Atraso atual: {delayMs:+#;-#;0} ms",
+            Title: L.T("player.sub_delay_minus"),
+            Subtitle: L.F("player.sub_delay_current", delayMs.ToString("+#;-#;0")),
             Badge: null,
             IsChecked: false,
             HasChevron: false,
@@ -462,8 +513,8 @@ public sealed class NuvioPlayerPopover : View
             }));
 
         entries.Add(new PopoverEntry(
-            Title: "Sincronia: +0,5s",
-            Subtitle: delayMs != 0 ? "Ajustar adiantamento" : "Sincronia automática (0 ms)",
+            Title: L.T("player.sub_delay_plus"),
+            Subtitle: delayMs != 0 ? L.T("player.sub_delay_advance") : L.T("player.sub_delay_auto"),
             Badge: null,
             IsChecked: false,
             HasChevron: false,
@@ -476,6 +527,113 @@ public sealed class NuvioPlayerPopover : View
             }));
     }
 
+    private void BuildVideoOptionsEntries(List<PopoverEntry> entries)
+    {
+        float speed = _player?.PlaybackSpeed ?? _lastSnap?.PlaybackSpeed ?? 1.0f;
+        string speedLabel = $"{speed:0.##}x";
+        string aspectLabel = _player?.AspectModeLabel ?? _lastSnap?.DisplayMode ?? TizenPlayerController.AspectModeDefs[0].Label;
+
+        entries.Add(new PopoverEntry(
+            Title: L.T("player.playback_speed"),
+            Subtitle: speedLabel,
+            Badge: speedLabel,
+            IsChecked: false,
+            HasChevron: true,
+            PrecededByDivider: false,
+            OnSelect: () =>
+            {
+                _mode = PopoverMode.VideoSpeed;
+                RebuildCurrentMode();
+            }));
+
+        entries.Add(new PopoverEntry(
+            Title: L.T("player.aspect_ratio"),
+            Subtitle: aspectLabel,
+            Badge: null,
+            IsChecked: false,
+            HasChevron: true,
+            PrecededByDivider: false,
+            OnSelect: () =>
+            {
+                _mode = PopoverMode.VideoAspect;
+                RebuildCurrentMode();
+            }));
+    }
+
+    private void BuildVideoSpeedEntries(List<PopoverEntry> entries)
+    {
+        entries.Add(new PopoverEntry(
+            Title: L.T("player.video_back"),
+            Subtitle: null,
+            Badge: null,
+            IsChecked: false,
+            HasChevron: false,
+            PrecededByDivider: false,
+            OnSelect: () =>
+            {
+                _mode = PopoverMode.VideoOptions;
+                RebuildCurrentMode();
+            }));
+
+        float current = _player?.PlaybackSpeed ?? _lastSnap?.PlaybackSpeed ?? 1.0f;
+        bool first = true;
+        foreach (var rate in TizenPlayerController.PlaybackSpeeds)
+        {
+            float captured = rate;
+            bool isSelected = Math.Abs(current - captured) < 0.02f;
+            entries.Add(new PopoverEntry(
+                Title: $"{captured:0.##}x",
+                Subtitle: null,
+                Badge: Math.Abs(captured - 1.0f) < 0.01f ? "1x" : null,
+                IsChecked: isSelected,
+                HasChevron: false,
+                PrecededByDivider: first,
+                OnSelect: () =>
+                {
+                    _player?.SetPlaybackSpeed(captured);
+                    PlaybackSpeedSelected?.Invoke(captured);
+                    Close(notifyCaller: true);
+                }));
+            first = false;
+        }
+    }
+
+    private void BuildVideoAspectEntries(List<PopoverEntry> entries)
+    {
+        entries.Add(new PopoverEntry(
+            Title: L.T("player.video_back"),
+            Subtitle: null,
+            Badge: null,
+            IsChecked: false,
+            HasChevron: false,
+            PrecededByDivider: false,
+            OnSelect: () =>
+            {
+                _mode = PopoverMode.VideoOptions;
+                RebuildCurrentMode();
+            }));
+
+        int currentIdx = _player?.AspectModeIndex ?? _lastSnap?.AspectModeIndex ?? 0;
+        for (int i = 0; i < TizenPlayerController.AspectModeDefs.Length; i++)
+        {
+            int captured = i;
+            var def = TizenPlayerController.AspectModeDefs[i];
+            entries.Add(new PopoverEntry(
+                Title: def.Label,
+                Subtitle: null,
+                Badge: null,
+                IsChecked: currentIdx == captured,
+                HasChevron: false,
+                PrecededByDivider: i == 0,
+                OnSelect: () =>
+                {
+                    _player?.SetAspectMode(captured);
+                    AspectModeSelected?.Invoke(captured);
+                    Close(notifyCaller: true);
+                }));
+        }
+    }
+
     private void BuildAudioEntries(List<PopoverEntry> entries)
     {
         var snap = _lastSnap;
@@ -486,7 +644,7 @@ public sealed class NuvioPlayerPopover : View
         {
             var fallbackBadge = TrackLanguageHelper.DetectAudioChannelBadge(snap?.AudioChannels ?? 0, snap?.AudioCodec);
             entries.Add(new PopoverEntry(
-                Title: "Original (faixa padrão)",
+                Title: L.T("player.audio_default"),
                 Subtitle: null,
                 Badge: fallbackBadge,
                 IsChecked: true,
@@ -529,8 +687,8 @@ public sealed class NuvioPlayerPopover : View
         if (_streams.Count == 0)
         {
             entries.Add(new PopoverEntry(
-                Title: "Nenhuma outra fonte",
-                Subtitle: "Reproduzindo fonte direta / trailer",
+                Title: L.T("player.sources_none"),
+                Subtitle: L.T("player.sources_none_desc"),
                 Badge: null,
                 IsChecked: true,
                 HasChevron: false,

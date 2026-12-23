@@ -79,6 +79,7 @@ public sealed class PlayerOverlayView : View
     private readonly TextLabel _titleLabel;
 
     // 3 Circular Frosted Buttons above Timeline Right (Legendas, Áudio, Fontes/Addons)
+    private readonly NuvioFocusableCard _videoOptionsBtn;
     private readonly NuvioFocusableCard _subtitlesBtn;
     private readonly ImageView _subtitlesIcon;
     private readonly NuvioFocusableCard _audioBtn;
@@ -409,7 +410,12 @@ public sealed class PlayerOverlayView : View
         NuvioUiComponents.ApplyFontWeight(_titleLabel, "bold");
         _mainBarGroup.Add(_titleLabel);
 
-        // 3 Circular Frosted Action Buttons (Photos 1, 2, 4 + Addons button)
+        // 4 Circular Frosted Action Buttons (Video Speed/Aspect, Subtitles, Audio, Sources/Addons)
+        (_videoOptionsBtn, _) = CreateNuvioCircleButton(1594f, 834f, "ic_player_aspect_ratio.svg", () =>
+        {
+            _lastPopoverTriggerBtn = _videoOptionsBtn;
+            OpenPopover(NuvioPlayerPopover.PopoverMode.VideoOptions);
+        });
         (_subtitlesBtn, _subtitlesIcon) = CreateNuvioCircleButton(1660f, 834f, "ic_player_subtitles.svg", () =>
         {
             _lastPopoverTriggerBtn = _subtitlesBtn;
@@ -425,6 +431,7 @@ public sealed class PlayerOverlayView : View
             _lastPopoverTriggerBtn = _sourcesBtn;
             OpenPopover(NuvioPlayerPopover.PopoverMode.Sources);
         });
+        _mainBarGroup.Add(_videoOptionsBtn);
         _mainBarGroup.Add(_subtitlesBtn);
         _mainBarGroup.Add(_audioBtn);
         _mainBarGroup.Add(_sourcesBtn);
@@ -598,6 +605,8 @@ public sealed class PlayerOverlayView : View
             ApplySubtitleStyle(cfg);
             SubtitleConfigChanged?.Invoke(cfg);
         };
+        _popover.PlaybackSpeedSelected += rate => PlaybackSpeedChanged?.Invoke(rate);
+        _popover.AspectModeSelected += idx => AspectModeIndexChanged?.Invoke(idx);
         _popover.InteractionTouched += TouchInteraction;
         Add(_popover);
 
@@ -1425,6 +1434,7 @@ public sealed class PlayerOverlayView : View
             case NuvioPlayerPopover.PopoverMode.SubtitlesRoot: _popover.OpenSubtitles(); break;
             case NuvioPlayerPopover.PopoverMode.Audio: _popover.OpenAudio(); break;
             case NuvioPlayerPopover.PopoverMode.Sources: _popover.OpenSources(); break;
+            case NuvioPlayerPopover.PopoverMode.VideoOptions: _popover.OpenVideoOptions(); break;
         }
         TouchInteraction();
     }
@@ -1600,13 +1610,13 @@ public sealed class PlayerOverlayView : View
         }
 
         // Right-side stacked frosted action buttons (compact layout without cast button)
-        var fromStartBtn = CreateTrayActionButton(1366f, 36f, 366f, 64f, "Do início", "ic_nuvio_play.svg", () =>
+        var fromStartBtn = CreateTrayActionButton(1366f, 36f, 366f, 64f, L.T("player.from_beginning"), "ic_nuvio_play.svg", () =>
         {
             _player.SeekToMs(0);
             if (_player.IsPaused) _player.Resume();
             HideHud();
         });
-        var goToShowBtn = CreateTrayActionButton(1366f, 118f, 366f, 64f, "Ir para o programa", "ic_nuvio_info.svg", () =>
+        var goToShowBtn = CreateTrayActionButton(1366f, 118f, 366f, 64f, L.T("player.go_to_show"), "ic_nuvio_info.svg", () =>
         {
             ReturnToDetailsRequested?.Invoke();
         });
@@ -1936,11 +1946,14 @@ public sealed class PlayerOverlayView : View
         bool showSources = _sourcesBtn.Visibility;
         bool showEps = _episodesPillBtn.Visibility;
 
+        _videoOptionsBtn.RightFocusableView = _subtitlesBtn;
+        _subtitlesBtn.LeftFocusableView = _videoOptionsBtn;
         _subtitlesBtn.RightFocusableView = _audioBtn;
         _audioBtn.LeftFocusableView = _subtitlesBtn;
         _audioBtn.RightFocusableView = showSources ? _sourcesBtn : _audioBtn;
         _sourcesBtn.LeftFocusableView = _audioBtn;
 
+        _videoOptionsBtn.DownFocusableView = _scrubberFocusView;
         _subtitlesBtn.DownFocusableView = _scrubberFocusView;
         _audioBtn.DownFocusableView = _scrubberFocusView;
         _sourcesBtn.DownFocusableView = _scrubberFocusView;
