@@ -891,7 +891,14 @@ public sealed partial class PocMainShell : IDisposable
                             DurationMs = cur.DurationMs > 0 ? cur.DurationMs : pb.DurationMs,
                             PositionMs = cur.DurationMs > 0 && pb.DurationMs > 0
                                 ? (long)Math.Round(cur.DurationMs * ((double)pb.PositionMs / pb.DurationMs))
-                                : pb.PositionMs
+                                : pb.PositionMs,
+                            NextUpVerifiedSeason = cur.NextUpVerifiedSeason ?? pb.NextUpVerifiedSeason,
+                            NextUpVerifiedEpisode = cur.NextUpVerifiedEpisode ?? pb.NextUpVerifiedEpisode,
+                            HasNextAiredEpisode = cur.HasNextAiredEpisode ?? pb.HasNextAiredEpisode,
+                            NextAiredSeason = cur.NextAiredSeason ?? pb.NextAiredSeason,
+                            NextAiredEpisode = cur.NextAiredEpisode ?? pb.NextAiredEpisode,
+                            NextAiredVideoId = cur.NextAiredVideoId ?? pb.NextAiredVideoId,
+                            NextAiredEpisodeTitle = cur.NextAiredEpisodeTitle ?? pb.NextAiredEpisodeTitle
                         }
                         : pb;
                     addedP++;

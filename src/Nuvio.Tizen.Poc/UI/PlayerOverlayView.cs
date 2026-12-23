@@ -153,6 +153,7 @@ public sealed class PlayerOverlayView : View
     private EpisodeItem? _nextEpisode;
     private IReadOnlyList<AddonStreamItem> _availableStreams = Array.Empty<AddonStreamItem>();
     private IReadOnlyList<WatchProgressEntry> _continueWatching = Array.Empty<WatchProgressEntry>();
+    private IReadOnlyList<WatchedItemEntry> _watchedItems = Array.Empty<WatchedItemEntry>();
     private IReadOnlySet<string> _watchedEpisodeKeys = new HashSet<string>();
     private List<IntroSkipSegment> _skipIntervals = new();
     private IntroSkipSegment? _activeSkipInterval;
@@ -932,7 +933,8 @@ public sealed class PlayerOverlayView : View
         EpisodeItem? nextEp,
         IReadOnlySet<string> watchedEpKeys,
         AppUserSettings settings,
-        IReadOnlyList<WatchProgressEntry>? continueWatching = null)
+        IReadOnlyList<WatchProgressEntry>? continueWatching = null,
+        IReadOnlyList<WatchedItemEntry>? watchedItems = null)
     {
         ResetScrubState();
         _activeRequest = request;
@@ -950,6 +952,7 @@ public sealed class PlayerOverlayView : View
             _imageCache.Preload(meta.Background, isBackdrop: true, maxWidthHint: 1920, upgradeSmallTmdb: true);
         }
         _continueWatching = continueWatching ?? Array.Empty<WatchProgressEntry>();
+        _watchedItems = watchedItems ?? Array.Empty<WatchedItemEntry>();
         _autoNextEnabled = settings.AutoNextEpisode;
         _stillWatchingEnabled = settings.StillWatchingEnabled;
         _stillWatchingThreshold = Math.Max(1, settings.StillWatchingThreshold);
@@ -1037,9 +1040,10 @@ public sealed class PlayerOverlayView : View
         EpisodeItem? nextEp,
         IReadOnlySet<string> watchedEpKeys,
         AppUserSettings settings,
-        IReadOnlyList<WatchProgressEntry> continueWatching)
+        IReadOnlyList<WatchProgressEntry> continueWatching,
+        IReadOnlyList<WatchedItemEntry>? watchedItems = null)
     {
-        EnterPlayback(request, streams, meta, currentEp, nextEp, watchedEpKeys, settings, continueWatching);
+        EnterPlayback(request, streams, meta, currentEp, nextEp, watchedEpKeys, settings, continueWatching, watchedItems);
         _loadingOverlay.Hide();
         _emulatorBackdrop.Show();
         _emulatorBadge.Show();
@@ -1732,7 +1736,7 @@ public sealed class PlayerOverlayView : View
     // ── Tray Tab 2: Continue Assistindo (All user's Continue Watching shows/movies!) ──
     private void BuildContinueWatchingTrayContent()
     {
-        var items = WatchProgressEntry.DeduplicateForContinueWatching(_continueWatching, maxCount: 20);
+        var items = WatchProgressEntry.DeduplicateForContinueWatching(_continueWatching, maxCount: 20, watchedItems: _watchedItems);
 
         if (items.Count == 0)
         {

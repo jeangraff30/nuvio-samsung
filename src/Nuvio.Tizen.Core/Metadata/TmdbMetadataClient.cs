@@ -530,6 +530,135 @@ public sealed class TmdbMetadataClient : IDisposable
         }
     }
 
+    /// <summary>
+    /// Popula a lista de episódios reais via TMDB (`/tv/{id}` + `/tv/{id}/season/{n}`) quando o addon
+    /// de metadados (Cinemeta/Kitsu/TMDB) não retornou `Videos`. Essencial para validar o próximo episódio
+    /// lançado no Continue Assistindo (paridade com Nuvio Android).
+    /// </summary>
+    public async Task<MetaDetail> PopulateEpisodesFromTmdbAsync(
+        MetaDetail meta,
+        int seedSeason = 1,
+        string language = "pt-BR",
+        CancellationToken ct = default)
+    {
+        if (!IsConfigured || meta.Videos.Count > 0)
+        {
+            return meta;
+        }
+        if (meta.Type.Equals("movie", StringComparison.OrdinalIgnoreCase))
+        {
+            return meta;
+        }
+
+        try
+        {
+            int? tmdbId = await ResolveTmdbNumericIdAsync(meta, "tv", ct).ConfigureAwait(false);
+            if (tmdbId is null or <= 0) return meta;
+
+            using var tmdbCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            tmdbCts.CancelAfter(TimeSpan.FromSeconds(5.0));
+
+            var detailUrl = $"{_baseUrl}/tv/{tmdbId.Value}?api_key={Uri.EscapeDataString(_apiKey)}&language={Uri.EscapeDataString(language)}";
+            using var detailResp = await SendThrottledGetAsync(detailUrl, tmdbCts.Token).ConfigureAwait(false);
+            if (!detailResp.IsSuccessStatusCode) return meta;
+
+            var detailRoot = JsonNode.Parse(await detailResp.Content.ReadAsStringAsync(tmdbCts.Token).ConfigureAwait(false))?.AsObject();
+            if (detailRoot is null) return meta;
+
+            var regularSeasons = new List<int>();
+            if (detailRoot["seasons"] is JsonArray seasonsArr)
+            {
+                foreach (var sNode in seasonsArr.OfType<JsonObject>())
+                {
+                    int sNum = sNode["season_number"]?.GetValue<int?>() ?? 0;
+                    int epCnt = sNode["episode_count"]?.GetValue<int?>() ?? 0;
+                    if (sNum > 0 && epCnt > 0)
+                    {
+                        regularSeasons.Add(sNum);
+                    }
+                }
+            }
+            if (regularSeasons.Count == 0) return meta;
+            regularSeasons.Sort();
+
+            // Se seedSeason==1 e há várias temporadas, carrega até 6 temporadas para cobrir numeração absoluta de animes;
+            // caso contrário, carrega apenas seedSeason e a próxima temporada imediata.
+            List<int> seasonsToFetch;
+            if (seedSeason <= 1 && regularSeasons.Count > 1)
+            {
+                seasonsToFetch = regularSeasons.Take(6).ToList();
+            }
+            else
+            {
+                seasonsToFetch = new List<int>();
+                int targetS = Math.Max(1, seedSeason);
+                if (regularSeasons.Contains(targetS)) seasonsToFetch.Add(targetS);
+                int nextS = regularSeasons.FirstOrDefault(s => s > targetS);
+                if (nextS > 0) seasonsToFetch.Add(nextS);
+                if (seasonsToFetch.Count == 0) seasonsToFetch.Add(regularSeasons[^1]);
+            }
+
+            var baseVideoId = !string.IsNullOrWhiteSpace(meta.ImdbId) ? meta.ImdbId! : meta.Id;
+            var collected = new List<EpisodeItem>();
+            var tasks = seasonsToFetch.Select(async sNum =>
+            {
+                var sUrl = $"{_baseUrl}/tv/{tmdbId.Value}/season/{sNum}?api_key={Uri.EscapeDataString(_apiKey)}&language={Uri.EscapeDataString(language)}";
+                try
+                {
+                    using var sResp = await SendThrottledGetAsync(sUrl, tmdbCts.Token).ConfigureAwait(false);
+                    if (!sResp.IsSuccessStatusCode) return;
+                    var sJson = await sResp.Content.ReadAsStringAsync(tmdbCts.Token).ConfigureAwait(false);
+                    if (JsonNode.Parse(sJson)?["episodes"] is not JsonArray eps) return;
+                    foreach (var epNode in eps.OfType<JsonObject>())
+                    {
+                        int epNum = epNode["episode_number"]?.GetValue<int?>() ?? 0;
+                        if (epNum <= 0) continue;
+                        var epTitle = GetNullableStr(epNode, "name") ?? $"Episódio {epNum}";
+                        var airDate = GetNullableStr(epNode, "air_date");
+                        var stillPath = GetNullableStr(epNode, "still_path");
+                        var overview = GetNullableStr(epNode, "overview");
+                        var runtime = epNode["runtime"]?.GetValue<int?>();
+
+                        lock (collected)
+                        {
+                            collected.Add(new EpisodeItem
+                            {
+                                Id = $"{baseVideoId}:{sNum}:{epNum}",
+                                Title = epTitle,
+                                Season = sNum,
+                                Episode = epNum,
+                                Overview = overview,
+                                Thumbnail = !string.IsNullOrWhiteSpace(stillPath) ? $"{TmdbBackdropBase}{stillPath}" : null,
+                                Released = airDate,
+                                RuntimeMinutes = runtime
+                            });
+                        }
+                    }
+                }
+                catch
+                {
+                    // Best-effort per season
+                }
+            }).ToList();
+
+            await Task.WhenAll(tasks).ConfigureAwait(false);
+            if (collected.Count == 0) return meta;
+
+            return meta with
+            {
+                Videos = collected.OrderBy(v => v.Season).ThenBy(v => v.Episode).ToList()
+            };
+        }
+        catch (OperationCanceledException)
+        {
+            throw;
+        }
+        catch
+        {
+            return meta;
+        }
+    }
+
     private async Task<Dictionary<(int Season, int Episode), string>> FetchEpisodeRatingsAsync(
         int tmdbId,
         IReadOnlyList<EpisodeItem> videos,

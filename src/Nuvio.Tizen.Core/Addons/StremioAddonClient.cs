@@ -499,6 +499,11 @@ public sealed class StremioAddonClient : IDisposable
                     epRating = epRatingNum.ToString("0.0", System.Globalization.CultureInfo.InvariantCulture);
                 }
 
+                bool? available = v["available"] is JsonValue avVal && avVal.TryGetValue<bool>(out var avBool)
+                    ? avBool
+                    : null;
+                var released = GetNullableStr(v, "released") ?? GetNullableStr(v, "firstAired");
+
                 videos.Add(new EpisodeItem
                 {
                     Id = vidId,
@@ -507,7 +512,8 @@ public sealed class StremioAddonClient : IDisposable
                     Episode = episode,
                     Overview = GetNullableStr(v, "overview") ?? GetNullableStr(v, "description"),
                     Thumbnail = GetNullableStr(v, "thumbnail"),
-                    Released = GetNullableStr(v, "released"),
+                    Released = released,
+                    Available = available,
                     Rating = epRating
                 });
             }

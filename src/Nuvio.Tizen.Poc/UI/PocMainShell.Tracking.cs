@@ -233,7 +233,7 @@ public sealed partial class PocMainShell
         var snap = await _trakt.PullSyncSnapshotAsync(session).ConfigureAwait(false);
         var (addedWatched, addedLib, addedPb) = MergeTrackingSnapshot(snap);
         NuvioDiagnosticsLog.Write("SYNC", $"Trakt sync: +{addedWatched} assistidos, +{addedLib} biblioteca, +{addedPb} em andamento");
-        if (addedPb > 0) _ = EnrichContinueWatchingMetadataAsync();
+        if (addedPb > 0 || addedWatched > 0) _ = EnrichContinueWatchingMetadataAsync();
         if (showToast)
         {
             UiThreadDispatcher.Post(() =>
@@ -253,7 +253,7 @@ public sealed partial class PocMainShell
         var snap = await _simkl.PullSyncSnapshotAsync(session).ConfigureAwait(false);
         var (addedWatched, addedLib, addedPb) = MergeTrackingSnapshot(snap);
         NuvioDiagnosticsLog.Write("SYNC", $"Simkl sync: +{addedWatched} assistidos, +{addedLib} biblioteca, +{addedPb} em andamento");
-        if (addedPb > 0) _ = EnrichContinueWatchingMetadataAsync();
+        if (addedPb > 0 || addedWatched > 0) _ = EnrichContinueWatchingMetadataAsync();
         if (showToast)
         {
             UiThreadDispatcher.Post(() =>

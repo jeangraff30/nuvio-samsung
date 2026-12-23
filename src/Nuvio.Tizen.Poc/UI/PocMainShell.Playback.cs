@@ -173,7 +173,7 @@ public sealed partial class PocMainShell
         _activePlaybackRequest = req;
         _dashboardContainer.Hide();
         _player.EnterEmulatorPreview(req, audioTracks, selectedAudioIdx: 2, embeddedSubs, externalSubs, initialPositionMs: initialPosMs, durationMs: durationMs);
-        _playerOverlay.EnterEmulatorPreviewUi(req, streams, meta, ep, _nextEpisode, epWatched, settings, continueWatching);
+        _playerOverlay.EnterEmulatorPreviewUi(req, streams, meta, ep, _nextEpisode, epWatched, settings, continueWatching, state.WatchedItems);
     }
 
     private static List<AddonStreamItem> BuildEmulatorPreviewStreams(MetaDetail meta, EpisodeItem? ep)
@@ -1158,9 +1158,11 @@ public sealed partial class PocMainShell
         {
             var reqSeriesKey = WatchProgressEntry.NormalizeContentKey(req.ContentId);
             var metaSeriesKey = WatchProgressEntry.NormalizeContentKey(!string.IsNullOrWhiteSpace(_currentMeta.ImdbId) ? _currentMeta.ImdbId : _currentMeta.Id);
-            if (string.Equals(reqSeriesKey, metaSeriesKey, StringComparison.OrdinalIgnoreCase))
+            var metaAltKey = WatchProgressEntry.NormalizeContentKey(_currentMeta.Id);
+            if (string.Equals(reqSeriesKey, metaSeriesKey, StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(reqSeriesKey, metaAltKey, StringComparison.OrdinalIgnoreCase))
             {
-                nextEpRes = _currentMeta.TryResolveNextAiredEpisode(req.Season.Value, req.Episode.Value);
+                nextEpRes = _currentMeta.TryResolveNextAiredEpisode(req.Season.Value, req.Episode.Value, req.VideoId);
             }
         }
 
@@ -1289,7 +1291,7 @@ public sealed partial class PocMainShell
         NextEpisodeResolution nextEpRes = default;
         if (season is > 0 && episode is > 0 && _currentMeta is not null && _currentMeta.Videos.Count > 0)
         {
-            nextEpRes = _currentMeta.TryResolveNextAiredEpisode(season.Value, episode.Value);
+            nextEpRes = _currentMeta.TryResolveNextAiredEpisode(season.Value, episode.Value, req?.VideoId ?? _currentEpisode?.Id);
         }
 
         var entry = new WatchProgressEntry
@@ -2054,7 +2056,7 @@ public sealed partial class PocMainShell
             if (_streamPopup.IsOpen) _streamPopup.Close(notifyCaller: false);
             // Keep window opaque black while preparing/switching episodes so TV launcher NEVER leaks through
             // AND so OnPlayerPlaybackStarted performs a fresh false->true transparency transition on Samsung TV!
-            _playerOverlay.EnterPlayback(req, _currentStreams, _currentMeta, _currentEpisode, _nextEpisode, epWatched, state.Settings, state.WatchProgress);
+            _playerOverlay.EnterPlayback(req, _currentStreams, _currentMeta, _currentEpisode, _nextEpisode, epWatched, state.Settings, state.WatchProgress, state.WatchedItems);
             _dashboardContainer.Hide();
             HidePlayTransitionCurtainImmediate();
             FocusManager.Instance.ClearFocus();

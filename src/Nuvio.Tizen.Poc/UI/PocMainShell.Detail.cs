@@ -745,6 +745,11 @@ public sealed partial class PocMainShell
                 // Match Nuvio Android markAsCompletedInternal: set position = duration (100% completed) + mark watched
                 markedAsWatched = true;
                 long durationMs = existingProg is { DurationMs: > 1 } ? existingProg.DurationMs : 1L;
+                NextEpisodeResolution nextEpRes = default;
+                if (episode is { Season: > 0, Episode: > 0 } && meta.Videos.Count > 0)
+                {
+                    nextEpRes = meta.TryResolveNextAiredEpisode(episode.Season, episode.Episode, episode.Id);
+                }
                 completedProgress = new WatchProgressEntry
                 {
                     ProgressKey = progKey,
@@ -762,7 +767,14 @@ public sealed partial class PocMainShell
                     EpisodeTitle = episode?.Title ?? existingProg?.EpisodeTitle,
                     PositionMs = durationMs,
                     DurationMs = durationMs,
-                    LastWatchedMs = nowMs
+                    LastWatchedMs = nowMs,
+                    NextUpVerifiedSeason = nextEpRes.HasKnownCatalog ? episode?.Season : null,
+                    NextUpVerifiedEpisode = nextEpRes.HasKnownCatalog ? episode?.Episode : null,
+                    HasNextAiredEpisode = nextEpRes.HasKnownCatalog ? nextEpRes.HasNextEpisode : null,
+                    NextAiredSeason = nextEpRes.HasKnownCatalog && nextEpRes.HasNextEpisode ? nextEpRes.NextSeason : null,
+                    NextAiredEpisode = nextEpRes.HasKnownCatalog && nextEpRes.HasNextEpisode ? nextEpRes.NextEpisode : null,
+                    NextAiredVideoId = nextEpRes.HasKnownCatalog && nextEpRes.HasNextEpisode ? nextEpRes.NextVideoId : null,
+                    NextAiredEpisodeTitle = nextEpRes.HasKnownCatalog && nextEpRes.HasNextEpisode ? nextEpRes.NextEpisodeTitle : null
                 };
 
                 var nextProg = prev.WatchProgress
@@ -955,6 +967,9 @@ public sealed partial class PocMainShell
                         string.Equals(w.ProgressKey, altProgKey, StringComparison.OrdinalIgnoreCase));
 
                     long durationMs = existingProg is { DurationMs: > 1 } ? existingProg.DurationMs : 1L;
+                    var epNextRes = meta.Videos.Count > 0
+                        ? meta.TryResolveNextAiredEpisode(season, ep.Episode, ep.Id)
+                        : default;
                     var completedProg = new WatchProgressEntry
                     {
                         ProgressKey = progKey,
@@ -970,7 +985,14 @@ public sealed partial class PocMainShell
                         EpisodeTitle = ep.Title ?? existingProg?.EpisodeTitle,
                         PositionMs = durationMs,
                         DurationMs = durationMs,
-                        LastWatchedMs = nowMs
+                        LastWatchedMs = nowMs,
+                        NextUpVerifiedSeason = epNextRes.HasKnownCatalog ? season : null,
+                        NextUpVerifiedEpisode = epNextRes.HasKnownCatalog ? ep.Episode : null,
+                        HasNextAiredEpisode = epNextRes.HasKnownCatalog ? epNextRes.HasNextEpisode : null,
+                        NextAiredSeason = epNextRes.HasKnownCatalog && epNextRes.HasNextEpisode ? epNextRes.NextSeason : null,
+                        NextAiredEpisode = epNextRes.HasKnownCatalog && epNextRes.HasNextEpisode ? epNextRes.NextEpisode : null,
+                        NextAiredVideoId = epNextRes.HasKnownCatalog && epNextRes.HasNextEpisode ? epNextRes.NextVideoId : null,
+                        NextAiredEpisodeTitle = epNextRes.HasKnownCatalog && epNextRes.HasNextEpisode ? epNextRes.NextEpisodeTitle : null
                     };
 
                     nextProg.RemoveAll(w =>

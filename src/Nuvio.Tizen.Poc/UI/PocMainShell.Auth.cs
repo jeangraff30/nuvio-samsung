@@ -583,7 +583,14 @@ public sealed partial class PocMainShell
                         : r.Name,
                     Poster = FirstNonEmptyString(existing?.Poster, r.Poster),
                     Backdrop = FirstNonEmptyString(existing?.Backdrop, r.Backdrop),
-                    Logo = FirstNonEmptyString(existing?.Logo, r.Logo)
+                    Logo = FirstNonEmptyString(existing?.Logo, r.Logo),
+                    NextUpVerifiedSeason = existing?.NextUpVerifiedSeason ?? r.NextUpVerifiedSeason,
+                    NextUpVerifiedEpisode = existing?.NextUpVerifiedEpisode ?? r.NextUpVerifiedEpisode,
+                    HasNextAiredEpisode = existing?.HasNextAiredEpisode ?? r.HasNextAiredEpisode,
+                    NextAiredSeason = existing?.NextAiredSeason ?? r.NextAiredSeason,
+                    NextAiredEpisode = existing?.NextAiredEpisode ?? r.NextAiredEpisode,
+                    NextAiredVideoId = existing?.NextAiredVideoId ?? r.NextAiredVideoId,
+                    NextAiredEpisodeTitle = existing?.NextAiredEpisodeTitle ?? r.NextAiredEpisodeTitle
                 };
             }
         }

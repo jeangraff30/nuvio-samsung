@@ -1211,35 +1211,21 @@ public sealed partial class PocMainShell
         return false;
     }
 
-    private bool NeedsContinueWatchingNextUpVerification(WatchProgressEntry w, AppPersistedState state)
+    private bool NeedsContinueWatchingNextUpVerification(WatchProgressEntry seed)
     {
-        if (!w.IsNextUp || w.Season is not > 0 || w.Episode is not > 0) return false;
-        var checkKey = $"{w.NormalizedSeriesKey}:{w.Season}:{w.Episode}";
+        if (seed.Season is not > 0 || seed.Episode is not > 0) return false;
+        var checkKey = $"{seed.NormalizedSeriesKey}:{seed.Season}:{seed.Episode}";
         if (_verifiedNextUpKeys.ContainsKey(checkKey)) return false;
-
-        // Já foi verificado e persistido para o episódio concluído anterior? Mesmo assim valida 1x por sessão
-        // apenas para séries que estão aparecendo como NextUp (para ocultar ep fantasma ou atualizar temporada).
-        _ = state;
+        // Sempre valida 1x por sessão (e imediatamente se ainda não tem verificação persistida para este seed)
         return true;
     }
 
     private static string NormalizeLookupContentId(string rawId)
     {
-        var s = (rawId ?? string.Empty).Trim();
-        if (s.StartsWith("tt", StringComparison.OrdinalIgnoreCase))
-        {
-            int colon = s.IndexOf(':');
-            return colon > 0 ? s[..colon] : s;
-        }
-        if (s.StartsWith("kitsu:", StringComparison.OrdinalIgnoreCase))
-        {
-            var parts = s.Split(':');
-            return parts.Length >= 2 ? $"kitsu:{parts[1]}" : s;
-        }
-        return s;
+        return WatchProgressEntry.NormalizeContentKey(rawId);
     }
 
-    private static async Task<MetaDetail?> FetchKitsuFallbackMetaAsync(string kitsuContentId, string contentType)
+    private static async Task<MetaDetail?> FetchKitsuFallbackMetaAsync(string kitsuContentId, string contentType, int seedEpisode = 0)
     {
         try
         {
@@ -1281,8 +1267,50 @@ public sealed partial class PocMainShell
                         Id = $"{kitsuContentId}:{ep}",
                         Season = 1,
                         Episode = ep,
-                        Title = $"Episódio {ep}"
+                        Title = $"Episódio {ep}",
+                        Available = true
                     });
+                }
+            }
+            else
+            {
+                // Anime em andamento ou sem episodeCount fixo: consulta episódios reais com `airdate` no Kitsu
+                try
+                {
+                    int offset = Math.Max(0, seedEpisode - 5);
+                    using var epResp = await KitsuFallbackHttp.GetAsync(
+                        $"https://kitsu.io/api/edge/anime/{Uri.EscapeDataString(kitsuNum)}/episodes?page[limit]=20&page[offset]={offset}&sort=number").ConfigureAwait(false);
+                    if (epResp.IsSuccessStatusCode)
+                    {
+                        var epJson = await epResp.Content.ReadAsStringAsync().ConfigureAwait(false);
+                        if (System.Text.Json.Nodes.JsonNode.Parse(epJson)?["data"] is System.Text.Json.Nodes.JsonArray epArr)
+                        {
+                            foreach (var node in epArr.OfType<System.Text.Json.Nodes.JsonObject>())
+                            {
+                                var ea = node["attributes"]?.AsObject();
+                                if (ea is null) continue;
+                                int num = ea["number"]?.GetValue<int?>() ?? ea["relativeNumber"]?.GetValue<int?>() ?? 0;
+                                if (num <= 0) continue;
+                                var epTitle = FirstNonEmptyString(
+                                    ea["canonicalTitle"]?.GetValue<string>(),
+                                    ea["titles"]?["en_us"]?.GetValue<string>(),
+                                    ea["titles"]?["en_jp"]?.GetValue<string>()) ?? $"Episódio {num}";
+                                var airDate = ea["airdate"]?.GetValue<string?>();
+                                videos.Add(new EpisodeItem
+                                {
+                                    Id = $"{kitsuContentId}:{num}",
+                                    Season = 1,
+                                    Episode = num,
+                                    Title = epTitle,
+                                    Released = airDate
+                                });
+                            }
+                        }
+                    }
+                }
+                catch
+                {
+                    // Best-effort Kitsu episodes lookup.
                 }
             }
 
@@ -1309,12 +1337,30 @@ public sealed partial class PocMainShell
             stateSnapshot.WatchProgress,
             maxCount: 24,
             watchedItems: stateSnapshot.WatchedItems);
-        var items = cwCards
-            .Where(w => NeedsContinueWatchingEnrichment(w) || NeedsContinueWatchingNextUpVerification(w, stateSnapshot))
-            .GroupBy(w => w.NormalizedSeriesKey, StringComparer.OrdinalIgnoreCase)
-            .Select(g => g.First())
-            .Take(24)
-            .ToList();
+        var completedSeeds = WatchProgressEntry.ExtractCompletedSeriesSeeds(
+            stateSnapshot.WatchProgress,
+            stateSnapshot.WatchedItems,
+            maxCount: 32);
+
+        var workBySeries = new Dictionary<string, (WatchProgressEntry Entry, bool NeedsNextUpCheck)>(StringComparer.OrdinalIgnoreCase);
+        foreach (var seed in completedSeeds)
+        {
+            bool needsCheck = NeedsContinueWatchingNextUpVerification(seed);
+            bool needsArt = NeedsContinueWatchingEnrichment(seed);
+            if (needsCheck || needsArt)
+            {
+                workBySeries[seed.NormalizedSeriesKey] = (seed, needsCheck);
+            }
+        }
+        foreach (var card in cwCards)
+        {
+            if (NeedsContinueWatchingEnrichment(card) && !workBySeries.ContainsKey(card.NormalizedSeriesKey))
+            {
+                workBySeries[card.NormalizedSeriesKey] = (card, false);
+            }
+        }
+
+        var items = workBySeries.Values.Take(32).ToList();
         if (items.Count == 0) return;
 
         List<AddonManifest> manifests;
@@ -1331,8 +1377,10 @@ public sealed partial class PocMainShell
         using var gate = new SemaphoreSlim(4, 4);
         var enrichedByKey = new System.Collections.Concurrent.ConcurrentDictionary<string, MetaDetail>(StringComparer.OrdinalIgnoreCase);
 
-        var tasks = items.Select(async entry =>
+        var tasks = items.Select(async work =>
         {
+            var entry = work.Entry;
+            var needVideos = work.NeedsNextUpCheck;
             await gate.WaitAsync().ConfigureAwait(false);
             try
             {
@@ -1347,7 +1395,10 @@ public sealed partial class PocMainShell
 
                 MetaDetail? meta = null;
 
-                // 1. For non-IMDb IDs (e.g., kitsu:42143), try installed meta addons first
+                bool IsMetaComplete(MetaDetail? m) =>
+                    m is not null && !IsRawContentId(m.Name) && (!needVideos || m.Videos.Count > 0);
+
+                // 1. For non-IMDb IDs (e.g., kitsu:42143, tmdb:12345), try installed meta addons first
                 if (!isImdb)
                 {
                     var customMetaUrls = manifests
@@ -1360,12 +1411,19 @@ public sealed partial class PocMainShell
                     {
                         try
                         {
-                            meta = await _addons.FetchMetaAsync(mUrl, primaryType, lookupId).ConfigureAwait(false);
-                            if (meta is null && isKitsu && !primaryType.Equals("anime", StringComparison.OrdinalIgnoreCase))
+                            var cand = await _addons.FetchMetaAsync(mUrl, primaryType, lookupId).ConfigureAwait(false);
+                            if (cand is null && isKitsu && !primaryType.Equals("anime", StringComparison.OrdinalIgnoreCase))
                             {
-                                meta = await _addons.FetchMetaAsync(mUrl, "anime", lookupId).ConfigureAwait(false);
+                                cand = await _addons.FetchMetaAsync(mUrl, "anime", lookupId).ConfigureAwait(false);
                             }
-                            if (meta is not null && !IsRawContentId(meta.Name)) break;
+                            if (cand is not null)
+                            {
+                                if (meta is null || (meta.Videos.Count == 0 && cand.Videos.Count > 0))
+                                {
+                                    meta = cand;
+                                }
+                            }
+                            if (IsMetaComplete(meta)) break;
                         }
                         catch
                         {
@@ -1373,34 +1431,71 @@ public sealed partial class PocMainShell
                         }
                     }
 
-                    if ((meta is null || IsRawContentId(meta.Name)) && isKitsu)
+                    if ((meta is null || IsRawContentId(meta.Name) || (needVideos && meta.Videos.Count == 0)) && isKitsu)
                     {
-                        var kitsuMeta = await FetchKitsuFallbackMetaAsync(lookupId, primaryType).ConfigureAwait(false);
-                        if (kitsuMeta is not null) meta = kitsuMeta;
+                        var kitsuMeta = await FetchKitsuFallbackMetaAsync(lookupId, primaryType, entry.Episode ?? 0).ConfigureAwait(false);
+                        if (kitsuMeta is not null)
+                        {
+                            meta = meta is null
+                                ? kitsuMeta
+                                : meta with
+                                {
+                                    Name = !IsRawContentId(meta.Name) ? meta.Name : kitsuMeta.Name,
+                                    Poster = FirstNonEmptyString(meta.Poster, kitsuMeta.Poster),
+                                    Background = FirstNonEmptyString(meta.Background, kitsuMeta.Background),
+                                    Videos = meta.Videos.Count > 0 ? meta.Videos : kitsuMeta.Videos
+                                };
+                        }
                     }
                 }
                 else
                 {
-                    // 2. For IMDb IDs (tt...), try Cinemeta (with series/movie fallback)
+                    // 2. For IMDb IDs (tt...), try Cinemeta (with series/movie fallback), then installed meta addons if Videos missing
                     try
                     {
                         meta = await _addons.FetchMetaAsync(CinemetaBaseUrl, primaryType, lookupId).ConfigureAwait(false);
                     }
                     catch { }
 
-                    if (meta is null || IsRawContentId(meta.Name))
+                    if (meta is null || IsRawContentId(meta.Name) || (needVideos && meta.Videos.Count == 0))
                     {
                         try
                         {
                             var altMeta = await _addons.FetchMetaAsync(CinemetaBaseUrl, altType, lookupId).ConfigureAwait(false);
-                            if (altMeta is not null) meta = altMeta;
+                            if (altMeta is not null && (meta is null || (meta.Videos.Count == 0 && altMeta.Videos.Count > 0)))
+                            {
+                                meta = altMeta;
+                            }
                         }
                         catch { }
                     }
+
+                    if (needVideos && (meta is null || meta.Videos.Count == 0))
+                    {
+                        var customMetaUrls = manifests
+                            .Where(m => !string.Equals(StremioAddonClient.CanonicalizeAddonUrl(m.BaseUrl), cinemetaCanon, StringComparison.OrdinalIgnoreCase)
+                                        && (m.SupportsMeta(primaryType) || m.SupportsMeta("series")))
+                            .Select(m => m.BaseUrl)
+                            .Distinct(StringComparer.OrdinalIgnoreCase);
+
+                        foreach (var mUrl in customMetaUrls)
+                        {
+                            try
+                            {
+                                var cand = await _addons.FetchMetaAsync(mUrl, "series", lookupId).ConfigureAwait(false);
+                                if (cand is not null && cand.Videos.Count > 0)
+                                {
+                                    meta = meta is null ? cand : meta with { Videos = cand.Videos };
+                                    break;
+                                }
+                            }
+                            catch { }
+                        }
+                    }
                 }
 
-                // 3. Even if Cinemeta returned null (common for newer IMDb IDs like tt38734657),
-                // create a stub so TMDB /find/{imdb_id} resolves title, backdrop, poster and logo directly!
+                // 3. Even if Cinemeta returned null (common for newer IMDb IDs or tmdb: IDs),
+                // create a stub so TMDB resolves title, backdrop, poster, logo AND episodes!
                 if (meta is null && (isImdb || isTmdb))
                 {
                     meta = new MetaDetail
@@ -1421,6 +1516,12 @@ public sealed partial class PocMainShell
                     meta = await _tmdb.EnrichMetaAsync(meta, "pt-BR").ConfigureAwait(false);
                 }
 
+                // 4. Fallback TMDB para episódios reais quando Cinemeta/addon não retornou `Videos`
+                if (needVideos && meta is not null && meta.Videos.Count == 0 && _tmdb.IsConfigured && (isImdb || isTmdb || !string.IsNullOrWhiteSpace(meta.ImdbId)))
+                {
+                    meta = await _tmdb.PopulateEpisodesFromTmdbAsync(meta, entry.Season ?? 1, "pt-BR").ConfigureAwait(false);
+                }
+
                 if (meta is null) return;
                 bool hasUsefulImprovement =
                     !IsRawContentId(meta.Name) ||
@@ -1433,7 +1534,7 @@ public sealed partial class PocMainShell
                 {
                     enrichedByKey[entry.NormalizedSeriesKey] = meta;
                 }
-                if (entry.IsNextUp && entry.Season is > 0 && entry.Episode is > 0)
+                if (needVideos && meta.Videos.Count > 0 && entry.Season is > 0 && entry.Episode is > 0)
                 {
                     _verifiedNextUpKeys[$"{entry.NormalizedSeriesKey}:{entry.Season}:{entry.Episode}"] = 1;
                 }
@@ -1458,12 +1559,15 @@ public sealed partial class PocMainShell
             foreach (var (seriesKey, meta) in enrichedByKey)
             {
                 if (meta.Videos.Count == 0) continue;
-                var (furthestS, furthestE) = FindFurthestCompletedEpisode(prev, seriesKey);
+                var (furthestS, furthestE, seedVideoId) = FindFurthestCompletedEpisode(prev, seriesKey);
                 if (furthestS <= 0 || furthestE <= 0) continue;
-                var res = meta.TryResolveNextAiredEpisode(furthestS, furthestE);
+                var res = meta.TryResolveNextAiredEpisode(furthestS, furthestE, seedVideoId);
                 if (res.HasKnownCatalog)
                 {
                     nextUpBySeries[seriesKey] = (furthestS, furthestE, res);
+                    NuvioDiagnosticsLog.Write("HOME", res.HasNextEpisode
+                        ? $"NextUp confirmado: {meta.Name} (S{furthestS:00}E{furthestE:00} -> S{res.NextSeason:00}E{res.NextEpisode:00})"
+                        : $"NextUp oculto (sem próximo ep lançado): {meta.Name} (concluído em S{furthestS:00}E{furthestE:00})");
                 }
             }
 
@@ -1501,10 +1605,11 @@ public sealed partial class PocMainShell
         UiThreadDispatcher.Post(() => PushHomeDataToUi(_loadedManifests.Count));
     }
 
-    private static (int Season, int Episode) FindFurthestCompletedEpisode(AppPersistedState state, string seriesKey)
+    private static (int Season, int Episode, string? VideoId) FindFurthestCompletedEpisode(AppPersistedState state, string seriesKey)
     {
         int bestS = -1;
         int bestE = -1;
+        string? bestVideoId = null;
 
         foreach (var e in state.WatchProgress)
         {
@@ -1514,6 +1619,7 @@ public sealed partial class PocMainShell
             {
                 bestS = e.Season.Value;
                 bestE = e.Episode.Value;
+                bestVideoId = e.VideoId;
             }
         }
 
@@ -1526,55 +1632,66 @@ public sealed partial class PocMainShell
             {
                 bestS = wi.Season.Value;
                 bestE = wi.Episode.Value;
+                bestVideoId = null;
             }
         }
 
-        return (bestS, bestE);
+        return (bestS, bestE, bestVideoId);
     }
 
     private void ReconcileSeriesNextUpFromMeta(MetaDetail meta)
     {
         if (meta.Videos.Count == 0) return;
-        var seriesKey = WatchProgressEntry.NormalizeContentKey(!string.IsNullOrWhiteSpace(meta.ImdbId) ? meta.ImdbId : meta.Id);
-        if (string.IsNullOrWhiteSpace(seriesKey)) return;
+        var candidateKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var kImdb = WatchProgressEntry.NormalizeContentKey(meta.ImdbId);
+        var kId = WatchProgressEntry.NormalizeContentKey(meta.Id);
+        if (!string.IsNullOrWhiteSpace(kImdb)) candidateKeys.Add(kImdb);
+        if (!string.IsNullOrWhiteSpace(kId)) candidateKeys.Add(kId);
+        if (candidateKeys.Count == 0) return;
 
         var state = _store.Current;
-        var (furthestS, furthestE) = FindFurthestCompletedEpisode(state, seriesKey);
-        if (furthestS <= 0 || furthestE <= 0) return;
-
-        var res = meta.TryResolveNextAiredEpisode(furthestS, furthestE);
-        if (!res.HasKnownCatalog) return;
-
-        bool changed = false;
-        _store.Update(prev =>
+        bool anyChanged = false;
+        foreach (var seriesKey in candidateKeys)
         {
-            var next = prev.WatchProgress.Select(w =>
-            {
-                if (!string.Equals(w.NormalizedSeriesKey, seriesKey, StringComparison.OrdinalIgnoreCase)) return w;
-                if (w.NextUpVerifiedSeason == furthestS &&
-                    w.NextUpVerifiedEpisode == furthestE &&
-                    w.HasNextAiredEpisode == res.HasNextEpisode &&
-                    w.NextAiredSeason == (res.HasNextEpisode ? res.NextSeason : null) &&
-                    w.NextAiredEpisode == (res.HasNextEpisode ? res.NextEpisode : null))
-                {
-                    return w;
-                }
-                changed = true;
-                return w with
-                {
-                    NextUpVerifiedSeason = furthestS,
-                    NextUpVerifiedEpisode = furthestE,
-                    HasNextAiredEpisode = res.HasNextEpisode,
-                    NextAiredSeason = res.HasNextEpisode ? res.NextSeason : null,
-                    NextAiredEpisode = res.HasNextEpisode ? res.NextEpisode : null,
-                    NextAiredVideoId = res.HasNextEpisode ? res.NextVideoId : null,
-                    NextAiredEpisodeTitle = res.HasNextEpisode ? res.NextEpisodeTitle : null
-                };
-            }).ToList();
-            return changed ? prev with { WatchProgress = next } : prev;
-        });
+            var (furthestS, furthestE, seedVideoId) = FindFurthestCompletedEpisode(state, seriesKey);
+            if (furthestS <= 0 || furthestE <= 0) continue;
 
-        if (changed)
+            var res = meta.TryResolveNextAiredEpisode(furthestS, furthestE, seedVideoId);
+            if (!res.HasKnownCatalog) continue;
+            _verifiedNextUpKeys[$"{seriesKey}:{furthestS}:{furthestE}"] = 1;
+
+            bool changed = false;
+            _store.Update(prev =>
+            {
+                var next = prev.WatchProgress.Select(w =>
+                {
+                    if (!string.Equals(w.NormalizedSeriesKey, seriesKey, StringComparison.OrdinalIgnoreCase)) return w;
+                    if (w.NextUpVerifiedSeason == furthestS &&
+                        w.NextUpVerifiedEpisode == furthestE &&
+                        w.HasNextAiredEpisode == res.HasNextEpisode &&
+                        w.NextAiredSeason == (res.HasNextEpisode ? res.NextSeason : null) &&
+                        w.NextAiredEpisode == (res.HasNextEpisode ? res.NextEpisode : null))
+                    {
+                        return w;
+                    }
+                    changed = true;
+                    return w with
+                    {
+                        NextUpVerifiedSeason = furthestS,
+                        NextUpVerifiedEpisode = furthestE,
+                        HasNextAiredEpisode = res.HasNextEpisode,
+                        NextAiredSeason = res.HasNextEpisode ? res.NextSeason : null,
+                        NextAiredEpisode = res.HasNextEpisode ? res.NextEpisode : null,
+                        NextAiredVideoId = res.HasNextEpisode ? res.NextVideoId : null,
+                        NextAiredEpisodeTitle = res.HasNextEpisode ? res.NextEpisodeTitle : null
+                    };
+                }).ToList();
+                return changed ? prev with { WatchProgress = next } : prev;
+            });
+            if (changed) anyChanged = true;
+        }
+
+        if (anyChanged)
         {
             UiThreadDispatcher.Post(() => PushHomeDataToUi(_loadedManifests.Count));
         }

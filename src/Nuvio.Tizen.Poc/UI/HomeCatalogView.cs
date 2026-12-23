@@ -2173,9 +2173,9 @@ private void AddContinueWatchingRow(List<WatchProgressEntry> items)
         IReadOnlySet<string> watched)
     {
         var rowSig = string.Join("|", rows.Select(r => $"{r.Key}:{r.Items.Count}:{(r.IsLandscapeRow ? 1 : 0)}"));
-        var dedupCw = WatchProgressEntry.DeduplicateForContinueWatching(cw, w => MatchesFilter(w.ContentType), maxCount: 12, watchedItems: _watchedItems);
+        var dedupCw = WatchProgressEntry.DeduplicateForContinueWatching(cw, w => MatchesFilter(w.ContentType), maxCount: 20, watchedItems: _watchedItems);
         var cwSig = string.Join("|", dedupCw.Select(c =>
-            $"{c.ProgressKey}:{c.PositionMs / 60000}:{c.Name}:{(string.IsNullOrWhiteSpace(c.Backdrop) ? 0 : 1)}:{(string.IsNullOrWhiteSpace(c.Poster) ? 0 : 1)}:{(string.IsNullOrWhiteSpace(c.Logo) ? 0 : 1)}"));
+            $"{c.ProgressKey}:{(c.IsNextUp ? 1 : 0)}:{c.PositionMs / 60000}:{c.Name}:{(string.IsNullOrWhiteSpace(c.Backdrop) ? 0 : 1)}:{(string.IsNullOrWhiteSpace(c.Poster) ? 0 : 1)}:{(string.IsNullOrWhiteSpace(c.Logo) ? 0 : 1)}"));
         return $"{_activeFilter}#{rowSig}#{cwSig}#{watched.Count}";
     }
 
