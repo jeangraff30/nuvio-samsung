@@ -1,17 +1,21 @@
 using Nuvio.Tizen.Core.Localization;
 using Nuvio.Tizen.Core.Models;
 using Nuvio.Tizen.Poc.Theme;
+using Nuvio.Tizen.Poc.UI.Player;
 using Tizen.NUI;
 using Tizen.NUI.BaseComponents;
 
 namespace Nuvio.Tizen.Poc.UI;
 
 /// <summary>
-/// Full-width Nuvio Account (Supabase TV Code Login + Sync), Interactive Profile Switcher,
-/// & Debrid/Addons summary view.
+/// Full-bleed 1920x1080 Nuvio TV Settings-styled Account & Profiles screen matching SettingsView:
+/// - Matte slate-lavender vertical gradient (#54566B -> #404254)
+/// - Large outline user icon + live auth/sync/code summary on the left
+/// - Shadowless bold white-on-focus pills on the right (Actions, Profiles, Debrid & Addons status)
 /// </summary>
 public sealed class AccountAddonsView : View
 {
+    private readonly ImageView _leftIcon;
     private readonly TextLabel _accountInfoLabel;
     private readonly TextLabel _codeDisplayLabel;
     private readonly TextLabel _codeUrlLabel;
@@ -30,157 +34,146 @@ public sealed class AccountAddonsView : View
 
     public AccountAddonsView()
     {
-        Size = new Size(1920, 1004);
+        Size = new Size(NuvioThemeTokens.ViewportWidth, NuvioThemeTokens.ViewportHeight);
         Position = new Position(0, 0);
-        BackgroundColor = NuvioThemeTokens.Background;
+        BackgroundColor = NuvioThemeTokens.FromHex("#4B4D61");
+        ClippingMode = ClippingModeType.ClipToBoundingBox;
 
-        Add(new TextLabel
-        {
-            Position = new Position(56, 12),
-            Size = new Size(1808, 42),
-            Text = L.T("account.title"),
-            FontFamily = NuvioThemeTokens.PrimaryFontFamily,
-            PixelSize = 34f,
-            TextColor = NuvioThemeTokens.TextPrimary
-        });
+        Add(PlayerVisualHelper.CreateVerticalGradient(
+            0f, 0f, NuvioThemeTokens.ViewportWidth, NuvioThemeTokens.ViewportHeight,
+            (0.0f, NuvioThemeTokens.FromHex("#54566B")),
+            (0.55f, NuvioThemeTokens.FromHex("#4A4C5F")),
+            (1.0f, NuvioThemeTokens.FromHex("#404254"))));
 
-        // 1. Account Card
-        var accountCard = new View
+        // Left column: large outline user emblem + live account/code summary
+        _leftIcon = new ImageView
         {
-            Position = new Position(56, 66),
-            Size = new Size(1808, 304),
-            BackgroundColor = NuvioThemeTokens.BackgroundElevated,
-            CornerRadius = NuvioThemeTokens.UniformRadius(18f),
-            BorderlineWidth = 1f,
-            BorderlineColor = NuvioThemeTokens.Border
+            Position = new Position(210, 176),
+            Size = new Size(280, 280),
+            FittingMode = FittingModeType.ShrinkToFit,
+            ResourceUrl = EnsureUserOutlineSvg()
         };
-        Add(accountCard);
-
-        _accountInfoLabel = new TextLabel
-        {
-            Position = new Position(28, 18),
-            Size = new Size(1752, 64),
-            Text = L.T("account.checking_session"),
-            FontFamily = NuvioThemeTokens.PrimaryFontFamily,
-            PixelSize = 23f,
-            TextColor = NuvioThemeTokens.TextPrimary,
-            MultiLine = true
-        };
-        accountCard.Add(_accountInfoLabel);
+        Add(_leftIcon);
 
         _codeDisplayLabel = new TextLabel
         {
-            Position = new Position(28, 90),
-            Size = new Size(780, 68),
+            Position = new Position(86, 480),
+            Size = new Size(560, 66),
             Text = string.Empty,
             FontFamily = NuvioThemeTokens.PrimaryFontFamily,
-            PixelSize = 48f,
-            TextColor = NuvioThemeTokens.AccentOcean
+            PixelSize = 42f,
+            TextColor = Color.White,
+            HorizontalAlignment = HorizontalAlignment.Center,
+            VerticalAlignment = VerticalAlignment.Center
         };
-        accountCard.Add(_codeDisplayLabel);
+        NuvioUiComponents.ApplyFontWeight(_codeDisplayLabel, "bold");
+        Add(_codeDisplayLabel);
+
+        _accountInfoLabel = new TextLabel
+        {
+            Position = new Position(86, 558),
+            Size = new Size(560, 160),
+            Text = L.T("account.checking_session"),
+            FontFamily = NuvioThemeTokens.PrimaryFontFamily,
+            PixelSize = 20f,
+            TextColor = new Color(1f, 1f, 1f, 0.86f),
+            HorizontalAlignment = HorizontalAlignment.Center,
+            MultiLine = true
+        };
+        NuvioUiComponents.ApplyFontWeight(_accountInfoLabel, "bold");
+        Add(_accountInfoLabel);
 
         _codeUrlLabel = new TextLabel
         {
-            Position = new Position(28, 164),
-            Size = new Size(1752, 38),
+            Position = new Position(86, 728),
+            Size = new Size(560, 100),
             Text = string.Empty,
             FontFamily = NuvioThemeTokens.PrimaryFontFamily,
-            PixelSize = 21f,
-            TextColor = NuvioThemeTokens.TextSecondary,
-            Ellipsis = true
+            PixelSize = 19f,
+            TextColor = new Color(1f, 1f, 1f, 0.72f),
+            HorizontalAlignment = HorizontalAlignment.Center,
+            MultiLine = true
         };
-        accountCard.Add(_codeUrlLabel);
+        NuvioUiComponents.ApplyFontWeight(_codeUrlLabel, "bold");
+        Add(_codeUrlLabel);
 
-        var btnRow = new View
+        // Right column: shadowless bold tvOS pills matching SettingsView
+        const float rightX = 760f;
+        const float rightW = 1040f;
+
+        var titleLbl = new TextLabel
         {
-            Position = new Position(28, 218),
-            Size = new Size(1752, 68),
-            Layout = new LinearLayout
-            {
-                LinearOrientation = LinearLayout.Orientation.Horizontal,
-                CellPadding = new Size2D(18, 0),
-                VerticalAlignment = VerticalAlignment.Center
-            }
-        };
-        accountCard.Add(btnRow);
-
-        _loginButton = CreateBtn("🔑 Conectar com Código TV", 380f, NuvioThemeTokens.AccentOceanMuted, NuvioThemeTokens.AccentOcean);
-        _loginButton.Activated += (_, _) => StartTvLoginRequested?.Invoke();
-        btnRow.Add(_loginButton);
-
-        _syncButton = CreateBtn("🔄 Sincronizar Tudo Agora", 380f, NuvioThemeTokens.BackgroundCard, NuvioThemeTokens.FocusRing);
-        _syncButton.Activated += (_, _) => SyncNowRequested?.Invoke();
-        btnRow.Add(_syncButton);
-
-        _logoutButton = CreateBtn("🚪 Sair da Conta", 250f, NuvioThemeTokens.FromHex("#3B1618"), NuvioThemeTokens.Error);
-        _logoutButton.Activated += (_, _) => LogoutRequested?.Invoke();
-        btnRow.Add(_logoutButton);
-
-        _loginButton.RightFocusableView = _syncButton;
-        _syncButton.LeftFocusableView = _loginButton;
-        _syncButton.RightFocusableView = _logoutButton;
-        _logoutButton.LeftFocusableView = _syncButton;
-
-        // 2. Profile Switcher Row
-        Add(new TextLabel
-        {
-            Position = new Position(56, 384),
-            Size = new Size(1808, 28),
-            Text = "Perfis Nuvio (clique OK para alternar perfil ativo e sincronizar addons/coleções/progresso):",
+            Position = new Position(rightX, 92),
+            Size = new Size(rightW, 50),
+            Text = L.T("settings.profiles_account"),
             FontFamily = NuvioThemeTokens.PrimaryFontFamily,
-            PixelSize = 20f,
-            TextColor = NuvioThemeTokens.AccentOcean
-        });
+            PixelSize = 38f,
+            TextColor = Color.White,
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        NuvioUiComponents.ApplyFontWeight(titleLbl, "bold");
+        Add(titleLbl);
 
-        _profilesRow = new NuvioScrollRow(1808f, 76f, itemWidth: 260f, gap: 16f, paddingLeft: 4f)
+        var actionsSection = CreateSectionLabel("CONTA", rightX, 158, rightW);
+        Add(actionsSection);
+
+        _loginButton = CreatePillRow("Conectar com Código TV", rightX, 196, rightW, destructive: false, () => StartTvLoginRequested?.Invoke());
+        _syncButton = CreatePillRow("Sincronizar Tudo Agora", rightX, 272, rightW, destructive: false, () => SyncNowRequested?.Invoke());
+        _logoutButton = CreatePillRow("Sair da Conta", rightX, 348, rightW, destructive: true, () => LogoutRequested?.Invoke());
+        Add(_loginButton);
+        Add(_syncButton);
+        Add(_logoutButton);
+
+        _loginButton.DownFocusableView = _syncButton;
+        _syncButton.UpFocusableView = _loginButton;
+        _syncButton.DownFocusableView = _logoutButton;
+        _logoutButton.UpFocusableView = _syncButton;
+
+        Add(CreateSectionLabel("PERFIS", rightX, 434, rightW));
+
+        _profilesRow = new NuvioScrollRow(rightW + 24f, 82f, itemWidth: 256f, gap: 16f, paddingLeft: 4f, paddingTop: 10f)
         {
-            Position = new Position(56, 416)
+            Position = new Position(rightX - 4f, 470)
         };
         Add(_profilesRow);
 
-        // 3. Debrid + Addons Card
+        Add(CreateSectionLabel("DEBRID E ADDONS ATIVOS", rightX, 574, rightW));
+
         var detailsCard = new View
         {
-            Position = new Position(56, 506),
-            Size = new Size(1808, 474),
-            BackgroundColor = NuvioThemeTokens.Surface,
-            CornerRadius = NuvioThemeTokens.UniformRadius(18f),
-            BorderlineWidth = 1f,
-            BorderlineColor = NuvioThemeTokens.Border
+            Position = new Position(rightX, 612),
+            Size = new Size(rightW, 388),
+            BackgroundColor = NuvioThemeTokens.FromHex("#737690", 0.42f),
+            CornerRadius = NuvioThemeTokens.UniformRadius(26f),
+            CornerRadiusPolicy = VisualTransformPolicyType.Absolute
         };
         Add(detailsCard);
 
-        detailsCard.Add(new TextLabel
-        {
-            Position = new Position(28, 18),
-            Size = new Size(1752, 32),
-            Text = L.T("account.debrid_addons_title"),
-            FontFamily = NuvioThemeTokens.PrimaryFontFamily,
-            PixelSize = 24f,
-            TextColor = NuvioThemeTokens.AccentOcean
-        });
-
         _debridInfoLabel = new TextLabel
         {
-            Position = new Position(28, 58),
-            Size = new Size(1752, 38),
-            Text = "Debrid: verificando...",
+            Position = new Position(28, 22),
+            Size = new Size(rightW - 56f, 40),
+            Text = L.T("account.debrid_checking"),
             FontFamily = NuvioThemeTokens.PrimaryFontFamily,
-            PixelSize = 21f,
-            TextColor = NuvioThemeTokens.Success
+            PixelSize = 20f,
+            TextColor = Color.White,
+            Ellipsis = true
         };
+        NuvioUiComponents.ApplyFontWeight(_debridInfoLabel, "bold");
         detailsCard.Add(_debridInfoLabel);
 
         _addonsListLabel = new TextLabel
         {
-            Position = new Position(28, 104),
-            Size = new Size(1752, 352),
-            Text = "Addons: carregando...",
+            Position = new Position(28, 72),
+            Size = new Size(rightW - 56f, 294),
+            Text = L.T("account.addons_loading"),
             FontFamily = NuvioThemeTokens.PrimaryFontFamily,
-            PixelSize = 19f,
-            TextColor = NuvioThemeTokens.TextSecondary,
-            MultiLine = true
+            PixelSize = 18f,
+            TextColor = new Color(1f, 1f, 1f, 0.80f),
+            MultiLine = true,
+            Ellipsis = true
         };
+        NuvioUiComponents.ApplyFontWeight(_addonsListLabel, "bold");
         detailsCard.Add(_addonsListLabel);
     }
 
@@ -191,74 +184,77 @@ public sealed class AccountAddonsView : View
         _topReturnTarget = topNav;
         _loginButton.LeftFocusableView = null;
         _loginButton.UpFocusableView = topNav;
-        _syncButton.UpFocusableView = topNav;
-        _logoutButton.UpFocusableView = topNav;
     }
 
     public void UpdateState(AppPersistedState state, string lanUrl, DeviceLoginSession? pendingLogin, string? loginStatus)
     {
-        var srvReady = !string.IsNullOrWhiteSpace(state.ServerConfig.BackendUrl) &&
-                       !string.IsNullOrWhiteSpace(state.ServerConfig.PublishableKey);
         var activeProfile = state.Profiles.FirstOrDefault(p => p.Id == state.ActiveProfileId);
         var profileLabel = activeProfile?.Name ?? $"Perfil #{state.ActiveProfileId}";
 
         var authTxt = state.AuthSession is { IsAuthenticated: true }
-            ? $"Conectado: {state.AuthSession.Email}  (Perfil: {profileLabel})"
-            : "Não conectado — clique em 'Conectar com Código TV' para entrar com código ou QR Code.";
+            ? $"{state.AuthSession.Email}\nPerfil ativo: {profileLabel}"
+            : "Não conectado\nUse 'Conectar com Código TV' para entrar.";
 
         var syncTime = state.LastSyncAtUtc is { } dt
-            ? $"Último Sync: {dt.LocalDateTime:dd/MM HH:mm:ss} • {state.LibraryItems.Count} biblioteca • {state.Collections.Count} coleções • {state.WatchProgress.Count} progresso"
+            ? $"Último sync: {dt.LocalDateTime:dd/MM HH:mm}\n{state.LibraryItems.Count} biblioteca · {state.Collections.Count} coleções · {state.WatchProgress.Count} progresso"
             : "Ainda não sincronizado";
 
-        _accountInfoLabel.Text =
-            $"Servidor Supabase: {(srvReady ? state.ServerConfig.BackendUrl : "Não configurado")}  •  {syncTime}\n{authTxt}";
+        _accountInfoLabel.Text = $"{authTxt}\n\n{syncTime}";
 
         if (pendingLogin is not null && state.AuthSession?.IsAuthenticated != true)
         {
-            _codeDisplayLabel.Text = $"CÓDIGO: {pendingLogin.UserCode}";
-            _codeUrlLabel.Text = $"Acesse no celular/PC: {pendingLogin.VerificationUriComplete}   ({loginStatus ?? "Aguardando aprovação..."})";
+            _codeDisplayLabel.Text = pendingLogin.UserCode;
+            _codeUrlLabel.Text = $"{pendingLogin.VerificationUriComplete}\n{loginStatus ?? "Aguardando aprovação..."}";
         }
         else
         {
-            _codeDisplayLabel.Text = state.AuthSession?.IsAuthenticated == true ? "✓ CONTA CONECTADA" : string.Empty;
+            _codeDisplayLabel.Text = state.AuthSession?.IsAuthenticated == true ? "CONTA CONECTADA" : "NUVIO ACCOUNT";
             _codeUrlLabel.Text = !string.IsNullOrWhiteSpace(loginStatus)
                 ? loginStatus
-                : "Use 'Conectar com Código TV' para entrar com código ou QR Code.";
+                : $"Painel LAN: {lanUrl}";
         }
 
-        // Update Profiles Row
+        // Update Profiles Row (shadowless bold tvOS pills)
         _profilesRow.ClearItems();
         foreach (var profile in state.Profiles)
         {
             bool isActive = profile.Id == state.ActiveProfileId;
             var card = new NuvioFocusableCard(
-                width: 260f,
-                height: 58f,
-                normalBackground: isActive ? NuvioThemeTokens.AccentOceanMuted : NuvioThemeTokens.BackgroundCard,
-                focusedBackground: NuvioThemeTokens.FocusBackground,
-                focusRingColor: isActive ? NuvioThemeTokens.AccentOcean : NuvioThemeTokens.FocusRing,
-                cornerRadius: 12f);
+                width: 256f,
+                height: 60f,
+                normalBackground: isActive ? NuvioThemeTokens.FromHex("#8A8EB0", 0.72f) : NuvioThemeTokens.FromHex("#737690", 0.56f),
+                focusedBackground: NuvioThemeTokens.FromHex("#F2F2F7"),
+                focusRingColor: Color.Transparent,
+                cornerRadius: 30f,
+                focusedScale: 1.04f,
+                borderless: true,
+                enableDepthShadow: false);
 
             var dot = new View
             {
-                Position = new Position(14, 15),
+                Position = new Position(16, 16),
                 Size = new Size(28, 28),
                 BackgroundColor = NuvioThemeTokens.FromHex(profile.AvatarColorHex),
                 CornerRadius = NuvioThemeTokens.UniformRadius(14f)
             };
             card.Add(dot);
 
-            card.Add(new TextLabel
+            var nameLbl = new TextLabel
             {
-                Position = new Position(52, 0),
-                Size = new Size(196, 58),
+                Position = new Position(54, 0),
+                Size = new Size(188, 60),
                 Text = isActive ? $"✓ {profile.Name}" : profile.Name,
                 FontFamily = NuvioThemeTokens.PrimaryFontFamily,
                 PixelSize = 21f,
-                TextColor = NuvioThemeTokens.TextPrimary,
+                TextColor = Color.White,
                 VerticalAlignment = VerticalAlignment.Center,
                 Ellipsis = true
-            });
+            };
+            NuvioUiComponents.ApplyFontWeight(nameLbl, "bold");
+            card.Add(nameLbl);
+
+            card.FocusGained += (_, _) => nameLbl.TextColor = NuvioThemeTokens.FromHex("#1C1C1E");
+            card.FocusLost += (_, _) => nameLbl.TextColor = Color.White;
 
             int pid = profile.Id;
             card.Activated += (_, _) => ProfileSelected?.Invoke(pid);
@@ -266,48 +262,116 @@ public sealed class AccountAddonsView : View
         }
 
         _profilesRow.BindLeftExitView(null);
-        _profilesRow.BindVerticalNeighbors(_loginButton, null);
-        _loginButton.DownFocusableView = _profilesRow.FirstItem;
-        _syncButton.DownFocusableView = _profilesRow.FirstItem;
-        _logoutButton.DownFocusableView = _profilesRow.FirstItem;
+        _profilesRow.BindVerticalNeighbors(_logoutButton, null);
+        _logoutButton.DownFocusableView = _profilesRow.FirstItem ?? _logoutButton;
         _loginButton.UpFocusableView = _topReturnTarget;
-        _syncButton.UpFocusableView = _topReturnTarget;
-        _logoutButton.UpFocusableView = _topReturnTarget;
 
-        string Badge(string name, string key) => !string.IsNullOrWhiteSpace(key) ? $"{name}: ✓ Ativo" : $"{name}: Vazio";
+        string Badge(string name, string key) => !string.IsNullOrWhiteSpace(key) ? $"{name}: Ativo" : $"{name}: Vazio";
         _debridInfoLabel.Text =
-            $"Chaves Debrid:   {Badge("TorBox", state.DebridKeys.TorboxApiKey)}   |   " +
-            $"{Badge("Premiumize", state.DebridKeys.PremiumizeApiKey)}   |   " +
+            $"{Badge("TorBox", state.DebridKeys.TorboxApiKey)}   ·   " +
+            $"{Badge("Premiumize", state.DebridKeys.PremiumizeApiKey)}   ·   " +
             $"{Badge("Real-Debrid", state.DebridKeys.RealDebridApiKey)}";
 
         var addonLines = state.AddonUrls.Select((u, idx) =>
         {
             state.AddonNames.TryGetValue(u, out var name);
-            return string.IsNullOrWhiteSpace(name) ? $"{idx + 1}. {u}" : $"{idx + 1}. [{name}]  {u}";
+            return string.IsNullOrWhiteSpace(name) ? $"{idx + 1}. {u}" : $"{idx + 1}. {name} — {u}";
         });
         _addonsListLabel.Text = $"Addons instalados ({state.AddonUrls.Count}):\n" + string.Join("\n", addonLines);
     }
 
-    private static NuvioFocusableCard CreateBtn(string text, float width, Color bg, Color ring)
+    private static TextLabel CreateSectionLabel(string text, float x, float y, float width)
     {
-        var card = new NuvioFocusableCard(
-            width: width,
-            height: 60f,
-            normalBackground: bg,
-            focusedBackground: NuvioThemeTokens.FocusBackground,
-            focusRingColor: ring,
-            cornerRadius: 12f);
-
-        card.Add(new TextLabel
+        var lbl = new TextLabel
         {
-            Size = new Size(width, 60f),
+            Position = new Position(x + 20f, y),
+            Size = new Size(width - 20f, 30),
             Text = text,
             FontFamily = NuvioThemeTokens.PrimaryFontFamily,
-            PixelSize = 21f,
-            TextColor = NuvioThemeTokens.TextPrimary,
+            PixelSize = 18f,
+            TextColor = new Color(1f, 1f, 1f, 0.72f),
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        NuvioUiComponents.ApplyFontWeight(lbl, "bold");
+        return lbl;
+    }
+
+    private static NuvioFocusableCard CreatePillRow(string text, float x, float y, float width, bool destructive, Action onClick)
+    {
+        var normalBg = destructive
+            ? NuvioThemeTokens.FromHex("#B83B48", 0.68f)
+            : NuvioThemeTokens.FromHex("#737690", 0.56f);
+        var focusedBg = destructive
+            ? NuvioThemeTokens.FromHex("#FF453A")
+            : NuvioThemeTokens.FromHex("#F2F2F7");
+
+        var card = new NuvioFocusableCard(
+            width: width,
+            height: 64f,
+            normalBackground: normalBg,
+            focusedBackground: focusedBg,
+            focusRingColor: Color.Transparent,
+            cornerRadius: 32f,
+            focusedScale: 1.03f,
+            borderless: true,
+            enableDepthShadow: false)
+        {
+            Position = new Position(x, y)
+        };
+
+        var titleLbl = new TextLabel
+        {
+            Position = new Position(28, 0),
+            Size = new Size(width - 80f, 64),
+            Text = text,
+            FontFamily = NuvioThemeTokens.PrimaryFontFamily,
+            PixelSize = 22f,
+            TextColor = Color.White,
+            VerticalAlignment = VerticalAlignment.Center,
+            Ellipsis = true
+        };
+        NuvioUiComponents.ApplyFontWeight(titleLbl, "bold");
+        card.Add(titleLbl);
+
+        var chevLbl = new TextLabel
+        {
+            Position = new Position(width - 48f, 0),
+            Size = new Size(34, 64),
+            Text = "›",
+            FontFamily = NuvioThemeTokens.PrimaryFontFamily,
+            PixelSize = 28f,
+            TextColor = new Color(1f, 1f, 1f, 0.78f),
             HorizontalAlignment = HorizontalAlignment.Center,
             VerticalAlignment = VerticalAlignment.Center
-        });
+        };
+        NuvioUiComponents.ApplyFontWeight(chevLbl, "bold");
+        card.Add(chevLbl);
+
+        card.FocusGained += (_, _) =>
+        {
+            titleLbl.TextColor = destructive ? Color.White : NuvioThemeTokens.FromHex("#1C1C1E");
+            chevLbl.TextColor = destructive ? Color.White : NuvioThemeTokens.FromHex("#48484A");
+        };
+        card.FocusLost += (_, _) =>
+        {
+            titleLbl.TextColor = Color.White;
+            chevLbl.TextColor = new Color(1f, 1f, 1f, 0.78f);
+        };
+        card.Activated += (_, _) => onClick();
         return card;
+    }
+
+    private static string EnsureUserOutlineSvg()
+    {
+        var path = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "nuvio_tvos_settings_user.svg");
+        if (System.IO.File.Exists(path)) return path;
+
+        const string svg =
+            "<svg xmlns='http://www.w3.org/2000/svg' width='240' height='240' viewBox='0 0 240 240'>" +
+            "<circle cx='120' cy='84' r='38' fill='none' stroke='#B8BCD8' stroke-width='9'/>" +
+            "<path d='M48 196 C48 152 80 132 120 132 C160 132 192 152 192 196' fill='none' stroke='#B8BCD8' stroke-width='9' stroke-linecap='round'/>" +
+            "<circle cx='120' cy='120' r='104' fill='none' stroke='#B8BCD8' stroke-width='9'/></svg>";
+        System.IO.File.WriteAllText(path, svg);
+        return path;
     }
 }

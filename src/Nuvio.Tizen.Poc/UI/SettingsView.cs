@@ -23,6 +23,9 @@ public sealed class SettingsView : View
     private readonly TextLabel _statusToast;
     private readonly NuvioVerticalList _list;
     private readonly List<NuvioFocusableCard> _cards = new();
+    private readonly List<string> _cardKeys = new();
+    private readonly List<int> _cardListEntryIndices = new();
+    private string _focusedRowKey = string.Empty;
 
     // Sub-picker screen (Photo 6: "Idioma" with large globe on left + white pill list with ✓)
     private readonly View _subPickerContainer;
@@ -163,6 +166,50 @@ public sealed class SettingsView : View
             ? (_subPickerCards.Count > 0 ? _subPickerCards[0] : null)
             : (_cards.Count > 0 ? _cards[0] : null);
 
+    public View? GetResumeFocusView()
+    {
+        if (_inSubPicker)
+        {
+            return _subPickerCards.Count > 0 ? _subPickerCards[0] : null;
+        }
+        int idx = ResolveSavedCardIndex();
+        return idx >= 0 && idx < _cards.Count ? _cards[idx] : GetPrimaryFocusView();
+    }
+
+    private int ResolveSavedCardIndex()
+    {
+        if (!string.IsNullOrEmpty(_focusedRowKey))
+        {
+            int byKey = _cardKeys.FindIndex(k => string.Equals(k, _focusedRowKey, StringComparison.Ordinal));
+            if (byKey >= 0) return byKey;
+        }
+        return _cards.Count > 0 ? Math.Clamp(_returnRowIndex, 0, _cards.Count - 1) : -1;
+    }
+
+    private void RestoreFocusToSavedRow()
+    {
+        int idx = ResolveSavedCardIndex();
+        if (idx < 0 || idx >= _cards.Count) return;
+        _returnRowIndex = idx;
+        if (idx < _cardListEntryIndices.Count)
+        {
+            _list.ScrollToIndex(_cardListEntryIndices[idx], animate: false);
+        }
+        var target = _cards[idx];
+        FocusManager.Instance.SetCurrentFocusView(target);
+        UiThreadDispatcher.Post(() =>
+        {
+            if (!_inSubPicker && Visibility && idx < _cards.Count && ReferenceEquals(_cards[idx], target))
+            {
+                if (idx < _cardListEntryIndices.Count)
+                {
+                    _list.ScrollToIndex(_cardListEntryIndices[idx], animate: false);
+                }
+                FocusManager.Instance.SetCurrentFocusView(target);
+            }
+        });
+    }
+
     public void BindTopExitView(View? topNav)
     {
         _topReturnTarget = topNav;
@@ -185,7 +232,8 @@ public sealed class SettingsView : View
         bool traktConfigured = false,
         bool simklConfigured = false,
         bool animeSkipEnvClientConfigured = false,
-        IReadOnlyList<(string Key, string Title, string Source)>? availableCatalogs = null)
+        IReadOnlyList<(string Key, string Title, string Source)>? availableCatalogs = null,
+        bool keepFocusIndex = false)
     {
         _settings = settings;
         _traktSession = traktSession;
@@ -196,23 +244,34 @@ public sealed class SettingsView : View
         if (availableCatalogs is not null) _availableCatalogs = availableCatalogs;
         if (_inSubPicker)
         {
-            CloseSubPicker();
+            _inSubPicker = false;
+            _subPickerContainer.Hide();
+            _mainContainer.Show();
         }
-        RebuildRows(keepFocusIndex: false);
+        RebuildRows(keepFocusIndex: keepFocusIndex);
     }
 
     private void RebuildRows(bool keepFocusIndex)
     {
-        // Captura o índice real dentro de _cards (ignorando títulos de seção) para nunca pular para o final ao ativar/desativar!
-        int prevCardIdx = -1;
         if (keepFocusIndex)
         {
             var curFocused = FocusManager.Instance.GetCurrentFocusView() as NuvioFocusableCard;
-            if (curFocused is not null) prevCardIdx = _cards.IndexOf(curFocused);
-            if (prevCardIdx < 0) prevCardIdx = _returnRowIndex;
+            int liveIdx = curFocused is not null ? _cards.IndexOf(curFocused) : -1;
+            if (liveIdx >= 0 && liveIdx < _cardKeys.Count)
+            {
+                _returnRowIndex = liveIdx;
+                _focusedRowKey = _cardKeys[liveIdx];
+            }
+        }
+        else
+        {
+            _returnRowIndex = 0;
+            _focusedRowKey = string.Empty;
         }
         _list.ClearEntries();
         _cards.Clear();
+        _cardKeys.Clear();
+        _cardListEntryIndices.Clear();
 
         // Top standalone pill: Perfis (exact Nuvio TV Ajustes photo!)
         AddPillRow(L.T("settings.profiles_account"), string.Empty, "user", showChevron: true, () => OpenAccountRequested?.Invoke());
@@ -471,18 +530,24 @@ public sealed class SettingsView : View
         {
             _cards[i].LeftFocusableView = null;
             _cards[i].UpFocusableView = i > 0 ? _cards[i - 1] : _topReturnTarget;
-            _cards[i].DownFocusableView = i + 1 < _cards.Count ? _cards[i + 1] : null;
+            _cards[i].DownFocusableView = i + 1 < _cards.Count ? _cards[i + 1] : _cards[i];
         }
 
-        if (keepFocusIndex && prevCardIdx >= 0 && prevCardIdx < _cards.Count)
+        if (keepFocusIndex)
         {
-            FocusManager.Instance.SetCurrentFocusView(_cards[prevCardIdx]);
+            RestoreFocusToSavedRow();
         }
     }
 
     private void OpenSubPicker(string title, string iconKey, string currentValue, IReadOnlyList<PickerChoice> choices, Action<string> onSelect)
     {
-        _returnRowIndex = Math.Max(0, _cards.IndexOf(FocusManager.Instance.GetCurrentFocusView() as NuvioFocusableCard ?? _cards[0]));
+        var curFocused = FocusManager.Instance.GetCurrentFocusView() as NuvioFocusableCard;
+        int curIdx = curFocused is not null ? _cards.IndexOf(curFocused) : -1;
+        if (curIdx >= 0 && curIdx < _cardKeys.Count)
+        {
+            _returnRowIndex = curIdx;
+            _focusedRowKey = _cardKeys[curIdx];
+        }
         _inSubPicker = true;
         _subPickerTitle.Text = title;
         _subPickerIcon.ResourceUrl = EnsureOutlineIconSvg(iconKey);
@@ -573,8 +638,11 @@ public sealed class SettingsView : View
             string val = choice.Value;
             card.Activated += (_, _) =>
             {
-                CloseSubPicker();
+                _inSubPicker = false;
+                _subPickerContainer.Hide();
+                _mainContainer.Show();
                 onSelect(val);
+                RestoreFocusToSavedRow();
             };
 
             _subPickerCards.Add(card);
@@ -599,7 +667,13 @@ public sealed class SettingsView : View
 
     private void OpenAmbientCatalogMultiPicker(List<string> initialSelected)
     {
-        _returnRowIndex = Math.Max(0, _cards.IndexOf(FocusManager.Instance.GetCurrentFocusView() as NuvioFocusableCard ?? _cards[0]));
+        var curFocused = FocusManager.Instance.GetCurrentFocusView() as NuvioFocusableCard;
+        int curIdx = curFocused is not null ? _cards.IndexOf(curFocused) : -1;
+        if (curIdx >= 0 && curIdx < _cardKeys.Count)
+        {
+            _returnRowIndex = curIdx;
+            _focusedRowKey = _cardKeys[curIdx];
+        }
         _inSubPicker = true;
         _subPickerTitle.Text = $"{L.T("settings.ambient_catalogs")} (máx. {AmbientModeConstants.MaxCatalogs})";
         _subPickerIcon.ResourceUrl = EnsureOutlineIconSvg("puzzle");
@@ -846,9 +920,12 @@ public sealed class SettingsView : View
         }
 
         int myIndex = _cards.Count;
+        string rowKey = title;
+        int listEntryIdx = _list.Count;
         card.FocusGained += (_, _) =>
         {
             _returnRowIndex = myIndex;
+            _focusedRowKey = rowKey;
             holder.RaiseToTop();
             SetLeftIcon(iconKey);
             titleLbl.TextColor = NuvioThemeTokens.FromHex("#1C1C1E");
@@ -861,8 +938,15 @@ public sealed class SettingsView : View
             valLbl.TextColor = new Color(1f, 1f, 1f, 0.78f);
             if (chevLbl is not null) chevLbl.TextColor = new Color(1f, 1f, 1f, 0.75f);
         };
-        card.Activated += (_, _) => onActivated();
+        card.Activated += (_, _) =>
+        {
+            _returnRowIndex = myIndex;
+            _focusedRowKey = rowKey;
+            onActivated();
+        };
         _cards.Add(card);
+        _cardKeys.Add(rowKey);
+        _cardListEntryIndices.Add(listEntryIdx);
         _list.AddEntry(holder, 84f, card);
     }
 

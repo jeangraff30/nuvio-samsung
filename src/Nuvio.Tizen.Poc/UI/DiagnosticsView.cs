@@ -2,14 +2,16 @@ using Nuvio.Tizen.Core.Localization;
 using Nuvio.Tizen.Core.Models;
 using Nuvio.Tizen.Core.Proxy;
 using Nuvio.Tizen.Poc.Theme;
+using Nuvio.Tizen.Poc.UI.Player;
 using Tizen.NUI;
 using Tizen.NUI.BaseComponents;
 
 namespace Nuvio.Tizen.Poc.UI;
 
 /// <summary>
-/// Full-width diagnostic tools screen (sample MP4/HLS streams, Lottie replay,
-/// Samsung Smart Remote key monitor, and LocalStreamProxy metrics).
+/// Full-bleed 1920x1080 Nuvio TV Settings-styled Diagnostic tools screen matching SettingsView:
+/// - Matte slate-lavender vertical gradient (#54566B -> #404254)
+/// - Shadowless bold white-on-focus pills & clean frosted info cards
 /// </summary>
 public sealed class DiagnosticsView : View
 {
@@ -33,63 +35,65 @@ public sealed class DiagnosticsView : View
         Action onReplaySplash)
     {
         _proxy = proxy;
-        Size = new Size(1920, 1004);
+        Size = new Size(NuvioThemeTokens.ViewportWidth, NuvioThemeTokens.ViewportHeight);
         Position = new Position(0, 0);
-        BackgroundColor = NuvioThemeTokens.Background;
+        BackgroundColor = NuvioThemeTokens.FromHex("#4B4D61");
+        ClippingMode = ClippingModeType.ClipToBoundingBox;
 
-        _backButton = new NuvioFocusableCard(160f, 52f, NuvioThemeTokens.SurfaceVariant, NuvioThemeTokens.FocusBackground, NuvioThemeTokens.FocusRing, 12f)
-        {
-            Position = new Position(56, 12)
-        };
-        _backButton.Add(new TextLabel
-        {
-            Size = new Size(160, 52),
-            Text = L.T("common.back"),
-            FontFamily = NuvioThemeTokens.PrimaryFontFamily,
-            PixelSize = 22f,
-            TextColor = NuvioThemeTokens.TextPrimary,
-            HorizontalAlignment = HorizontalAlignment.Center,
-            VerticalAlignment = VerticalAlignment.Center
-        });
-        _backButton.Activated += (_, _) => BackRequested?.Invoke();
+        Add(PlayerVisualHelper.CreateVerticalGradient(
+            0f, 0f, NuvioThemeTokens.ViewportWidth, NuvioThemeTokens.ViewportHeight,
+            (0.0f, NuvioThemeTokens.FromHex("#54566B")),
+            (0.55f, NuvioThemeTokens.FromHex("#4A4C5F")),
+            (1.0f, NuvioThemeTokens.FromHex("#404254"))));
+
+        _backButton = CreatePillButton(L.T("common.back"), 184f, 54f, () => BackRequested?.Invoke());
+        _backButton.Position = new Position(86, 48);
         Add(_backButton);
 
-        Add(new TextLabel
+        var titleLbl = new TextLabel
         {
-            Position = new Position(236, 14),
-            Size = new Size(1628, 46),
+            Position = new Position(296, 48),
+            Size = new Size(1538, 54),
             Text = L.F("diagnostics.title", tizenVersion),
             FontFamily = NuvioThemeTokens.PrimaryFontFamily,
-            PixelSize = 34f,
-            TextColor = NuvioThemeTokens.TextPrimary,
-            VerticalAlignment = VerticalAlignment.Center
-        });
+            PixelSize = 36f,
+            TextColor = Color.White,
+            VerticalAlignment = VerticalAlignment.Center,
+            Ellipsis = true
+        };
+        NuvioUiComponents.ApplyFontWeight(titleLbl, "bold");
+        Add(titleLbl);
 
-        Add(new TextLabel
+        var lanLbl = new TextLabel
         {
-            Position = new Position(56, 76),
-            Size = new Size(1808, 34),
-            Text = $"Painel LAN (celular/PC): {lanUrl}   •   LocalStreamProxy: {proxy.BaseUrl}",
+            Position = new Position(86, 118),
+            Size = new Size(1748, 34),
+            Text = $"Painel LAN: {lanUrl}   ·   LocalStreamProxy: {proxy.BaseUrl}",
             FontFamily = NuvioThemeTokens.PrimaryFontFamily,
-            PixelSize = 22f,
-            TextColor = NuvioThemeTokens.AccentOcean
-        });
+            PixelSize = 21f,
+            TextColor = Color.White,
+            Ellipsis = true
+        };
+        NuvioUiComponents.ApplyFontWeight(lanLbl, "bold");
+        Add(lanLbl);
 
         _statusBanner = new TextLabel
         {
-            Position = new Position(56, 114),
-            Size = new Size(1808, 32),
-            Text = "Use os testes abaixo para validar decodificação Hardware AVPlay, Proxy 127.0.0.1, Lottie e Controle Remoto.",
+            Position = new Position(86, 156),
+            Size = new Size(1748, 32),
+            Text = L.T("diagnostics.subtitle"),
             FontFamily = NuvioThemeTokens.PrimaryFontFamily,
-            PixelSize = 20f,
-            TextColor = NuvioThemeTokens.TextSecondary
+            PixelSize = 19f,
+            TextColor = new Color(1f, 1f, 1f, 0.78f),
+            Ellipsis = true
         };
+        NuvioUiComponents.ApplyFontWeight(_statusBanner, "bold");
         Add(_statusBanner);
 
         var actionsRow = new View
         {
-            Position = new Position(56, 162),
-            Size = new Size(1808, 120),
+            Position = new Position(86, 206),
+            Size = new Size(1748, 108),
             Layout = new LinearLayout
             {
                 LinearOrientation = LinearLayout.Orientation.Horizontal,
@@ -99,9 +103,9 @@ public sealed class DiagnosticsView : View
         };
         Add(actionsRow);
 
-        _firstAction = CreateActionCard("▶ Sample MP4 Direto", "Big Buck Bunny 1080p (HW)", () =>
+        _firstAction = CreateActionCard("Sample MP4 Direto", "Big Buck Bunny 1080p (HW)", () =>
             onPlaySample(new StreamPlaybackRequest { Title = "Big Buck Bunny 1080p", Url = SampleMp4Url, UseProxy = false }));
-        var hlsCard = CreateActionCard("▶ HLS via LocalProxy", "127.0.0.1 + ArrayPool", () =>
+        var hlsCard = CreateActionCard("HLS via LocalProxy", "127.0.0.1 + ArrayPool", () =>
             onPlaySample(new StreamPlaybackRequest
             {
                 Title = "Sample HLS via Proxy",
@@ -109,7 +113,7 @@ public sealed class DiagnosticsView : View
                 UseProxy = true,
                 Headers = new Dictionary<string, string> { ["X-Nuvio-Test"] = "Tizen9" }
             }));
-        var lottieCard = CreateActionCard("✨ Replay Lottie", "Testar res/splash.json", onReplaySplash);
+        var lottieCard = CreateActionCard("Replay Splash Lottie", "Testar res/splash.json", onReplaySplash);
 
         actionsRow.Add(_firstAction);
         actionsRow.Add(hlsCard);
@@ -118,82 +122,90 @@ public sealed class DiagnosticsView : View
         _backButton.DownFocusableView = _firstAction;
         _firstAction.UpFocusableView = _backButton;
         _firstAction.RightFocusableView = hlsCard;
+        _firstAction.DownFocusableView = _firstAction;
         hlsCard.LeftFocusableView = _firstAction;
         hlsCard.UpFocusableView = _backButton;
         hlsCard.RightFocusableView = lottieCard;
+        hlsCard.DownFocusableView = hlsCard;
         lottieCard.LeftFocusableView = hlsCard;
         lottieCard.UpFocusableView = _backButton;
+        lottieCard.RightFocusableView = lottieCard;
+        lottieCard.DownFocusableView = lottieCard;
 
         var remoteBox = new View
         {
-            Position = new Position(56, 304),
-            Size = new Size(888, 676),
-            BackgroundColor = NuvioThemeTokens.Surface,
-            CornerRadius = NuvioThemeTokens.UniformRadius(16f),
-            BorderlineWidth = 1f,
-            BorderlineColor = NuvioThemeTokens.Border
+            Position = new Position(86, 336),
+            Size = new Size(860, 684),
+            BackgroundColor = NuvioThemeTokens.FromHex("#737690", 0.42f),
+            CornerRadius = NuvioThemeTokens.UniformRadius(28f),
+            CornerRadiusPolicy = VisualTransformPolicyType.Absolute
         };
         Add(remoteBox);
 
-        remoteBox.Add(new TextLabel
+        var remoteTitle = new TextLabel
         {
-            Position = new Position(24, 20),
-            Size = new Size(840, 34),
+            Position = new Position(28, 22),
+            Size = new Size(804, 34),
             Text = L.T("diagnostics.remote_title"),
             FontFamily = NuvioThemeTokens.PrimaryFontFamily,
             PixelSize = 24f,
-            TextColor = NuvioThemeTokens.AccentOcean
-        });
+            TextColor = Color.White
+        };
+        NuvioUiComponents.ApplyFontWeight(remoteTitle, "bold");
+        remoteBox.Add(remoteTitle);
 
         _remoteDiagLabel = new TextLabel
         {
-            Position = new Position(24, 68),
-            Size = new Size(840, 584),
+            Position = new Position(28, 70),
+            Size = new Size(804, 588),
             Text = L.T("diagnostics.waiting_keys"),
             FontFamily = NuvioThemeTokens.PrimaryFontFamily,
-            PixelSize = 21f,
-            TextColor = NuvioThemeTokens.TextSecondary,
+            PixelSize = 20f,
+            TextColor = new Color(1f, 1f, 1f, 0.84f),
             MultiLine = true
         };
+        NuvioUiComponents.ApplyFontWeight(_remoteDiagLabel, "bold");
         remoteBox.Add(_remoteDiagLabel);
 
         var playerBox = new View
         {
-            Position = new Position(976, 304),
-            Size = new Size(888, 676),
-            BackgroundColor = NuvioThemeTokens.Surface,
-            CornerRadius = NuvioThemeTokens.UniformRadius(16f),
-            BorderlineWidth = 1f,
-            BorderlineColor = NuvioThemeTokens.Border
+            Position = new Position(974, 336),
+            Size = new Size(860, 684),
+            BackgroundColor = NuvioThemeTokens.FromHex("#737690", 0.42f),
+            CornerRadius = NuvioThemeTokens.UniformRadius(28f),
+            CornerRadiusPolicy = VisualTransformPolicyType.Absolute
         };
         Add(playerBox);
 
-        playerBox.Add(new TextLabel
+        var playerTitle = new TextLabel
         {
-            Position = new Position(24, 20),
-            Size = new Size(840, 34),
+            Position = new Position(28, 22),
+            Size = new Size(804, 34),
             Text = L.T("diagnostics.telemetry_title"),
             FontFamily = NuvioThemeTokens.PrimaryFontFamily,
             PixelSize = 24f,
-            TextColor = NuvioThemeTokens.AccentOcean
-        });
+            TextColor = Color.White
+        };
+        NuvioUiComponents.ApplyFontWeight(playerTitle, "bold");
+        playerBox.Add(playerTitle);
 
         _playerDiagLabel = new TextLabel
         {
-            Position = new Position(24, 68),
-            Size = new Size(840, 584),
+            Position = new Position(28, 70),
+            Size = new Size(804, 588),
             Text = L.T("diagnostics.waiting_stream"),
             FontFamily = NuvioThemeTokens.PrimaryFontFamily,
-            PixelSize = 21f,
-            TextColor = NuvioThemeTokens.TextSecondary,
+            PixelSize = 20f,
+            TextColor = new Color(1f, 1f, 1f, 0.84f),
             MultiLine = true
         };
+        NuvioUiComponents.ApplyFontWeight(_playerDiagLabel, "bold");
         playerBox.Add(_playerDiagLabel);
     }
 
     public View GetPrimaryFocusView() => _firstAction;
 
-    public void BindTopExitView(View? topNav) => _backButton.UpFocusableView = topNav;
+    public void BindTopExitView(View? topNav) => _backButton.UpFocusableView = topNav ?? _backButton;
 
     public void SetStatus(string msg) => _statusBanner.Text = msg;
 
@@ -218,29 +230,83 @@ public sealed class DiagnosticsView : View
             $"Erro: {s.LastError ?? "Nenhum"}";
     }
 
+    private static NuvioFocusableCard CreatePillButton(string text, float width, float height, Action onActivated)
+    {
+        var btn = new NuvioFocusableCard(
+            width: width, height: height,
+            normalBackground: NuvioThemeTokens.FromHex("#737690", 0.56f),
+            focusedBackground: NuvioThemeTokens.FromHex("#F2F2F7"),
+            focusRingColor: Color.Transparent,
+            cornerRadius: height / 2f,
+            focusedScale: 1.04f,
+            borderless: true,
+            enableDepthShadow: false);
+        var lbl = new TextLabel
+        {
+            Size = new Size(width, height),
+            Text = text,
+            FontFamily = NuvioThemeTokens.PrimaryFontFamily,
+            PixelSize = 21f,
+            TextColor = Color.White,
+            HorizontalAlignment = HorizontalAlignment.Center,
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        NuvioUiComponents.ApplyFontWeight(lbl, "bold");
+        btn.Add(lbl);
+        btn.FocusGained += (_, _) => lbl.TextColor = NuvioThemeTokens.FromHex("#1C1C1E");
+        btn.FocusLost += (_, _) => lbl.TextColor = Color.White;
+        btn.Activated += (_, _) => onActivated();
+        return btn;
+    }
+
     private static NuvioFocusableCard CreateActionCard(string title, string sub, Action onActivated)
     {
-        var card = new NuvioFocusableCard(440f, 108f, NuvioThemeTokens.BackgroundCard, NuvioThemeTokens.AccentOceanMuted, NuvioThemeTokens.AccentOcean, 14f);
-        card.Add(new TextLabel
+        var card = new NuvioFocusableCard(
+            width: 440f, height: 96f,
+            normalBackground: NuvioThemeTokens.FromHex("#737690", 0.56f),
+            focusedBackground: NuvioThemeTokens.FromHex("#F2F2F7"),
+            focusRingColor: Color.Transparent,
+            cornerRadius: 24f,
+            focusedScale: 1.04f,
+            borderless: true,
+            enableDepthShadow: false);
+
+        var titleLbl = new TextLabel
         {
-            Position = new Position(20, 18),
-            Size = new Size(400, 36),
+            Position = new Position(24, 16),
+            Size = new Size(392, 34),
             Text = title,
             FontFamily = NuvioThemeTokens.PrimaryFontFamily,
-            PixelSize = 24f,
-            TextColor = NuvioThemeTokens.TextPrimary,
+            PixelSize = 23f,
+            TextColor = Color.White,
             Ellipsis = true
-        });
-        card.Add(new TextLabel
+        };
+        NuvioUiComponents.ApplyFontWeight(titleLbl, "bold");
+        card.Add(titleLbl);
+
+        var subLbl = new TextLabel
         {
-            Position = new Position(20, 58),
-            Size = new Size(400, 30),
+            Position = new Position(24, 52),
+            Size = new Size(392, 28),
             Text = sub,
             FontFamily = NuvioThemeTokens.PrimaryFontFamily,
-            PixelSize = 19f,
-            TextColor = NuvioThemeTokens.TextSecondary,
+            PixelSize = 18f,
+            TextColor = new Color(1f, 1f, 1f, 0.76f),
             Ellipsis = true
-        });
+        };
+        NuvioUiComponents.ApplyFontWeight(subLbl, "bold");
+        card.Add(subLbl);
+
+        card.FocusGained += (_, _) =>
+        {
+            titleLbl.TextColor = NuvioThemeTokens.FromHex("#1C1C1E");
+            subLbl.TextColor = NuvioThemeTokens.FromHex("#48484A");
+        };
+        card.FocusLost += (_, _) =>
+        {
+            titleLbl.TextColor = Color.White;
+            subLbl.TextColor = new Color(1f, 1f, 1f, 0.76f);
+        };
         card.Activated += (_, _) => onActivated();
         return card;
     }

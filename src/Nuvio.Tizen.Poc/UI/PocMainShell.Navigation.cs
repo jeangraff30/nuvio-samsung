@@ -129,9 +129,9 @@ public sealed partial class PocMainShell
             return true;
         }
 
-        if (_activeScreen == ActiveScreen.Diagnostics)
+        if (_activeScreen is ActiveScreen.Diagnostics or ActiveScreen.Account or ActiveScreen.Addons)
         {
-            ShowSection(ActiveScreen.Settings, moveFocusToContent: true);
+            ShowSection(ActiveScreen.Settings, moveFocusToContent: true, preserveScrollPosition: true);
             return true;
         }
 
@@ -417,7 +417,7 @@ public sealed partial class PocMainShell
                 SetOnlyVisible(_accountView);
                 break;
             case ActiveScreen.Settings:
-                BindSettingsViewState();
+                BindSettingsViewState(preservePosition: preserveScrollPosition);
                 SetOnlyVisible(_settingsView);
                 break;
             case ActiveScreen.Diagnostics:
@@ -485,6 +485,10 @@ public sealed partial class PocMainShell
         if (section == ActiveScreen.SeeAll)
         {
             return _seeAllView.GetResumeFocusView();
+        }
+        if (section == ActiveScreen.Settings)
+        {
+            return _settingsView.GetResumeFocusView();
         }
         var saved = ResolveRestorableFocus(_focusBeforeDetail);
         if (saved is not null && section == _originBeforeDetail)
@@ -596,7 +600,8 @@ public sealed partial class PocMainShell
         View[] fullBleedViews =
         {
             _homeView, _detailView, _personDetailView, _searchView,
-            _collectionsView, _libraryView, _settingsView, _addonsManagerView
+            _collectionsView, _libraryView, _settingsView, _addonsManagerView,
+            _accountView, _diagView, _seeAllView
         };
         bool isFullBleed = false;
         foreach (var v in fullBleedViews)
@@ -618,8 +623,7 @@ public sealed partial class PocMainShell
 
         View[] workspaceViews =
         {
-            _discoverView, _accountView,
-            _diagView, _seeAllView
+            _discoverView
         };
         foreach (var v in workspaceViews)
         {

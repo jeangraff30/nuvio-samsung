@@ -451,7 +451,7 @@ public sealed partial class PocMainShell : IDisposable
         };
 
         _diagView = new DiagnosticsView(_proxy, _lanUrl, _tizenVersion, StartStream, ReplaySplash);
-        _diagView.BackRequested += () => ShowSection(ActiveScreen.Settings, moveFocusToContent: true);
+        _diagView.BackRequested += () => ShowSection(ActiveScreen.Settings, moveFocusToContent: true, preserveScrollPosition: true);
 
         _seeAllView = new CatalogSeeAllView(_imageCache);
         _seeAllView.BackRequested += NavigateBackFromSeeAll;
@@ -477,8 +477,6 @@ public sealed partial class PocMainShell : IDisposable
         _personDetailView.ItemLongPressed += item => OpenPosterOptionsForCatalogItem(item, null);
 
         _workspace.Add(_discoverView);
-        _workspace.Add(_accountView);
-        _workspace.Add(_diagView);
 
         // Full-bleed 1920x1080 Nuvio TV screens sit directly on _dashboardContainer (behind floating pill, zero black top bar!)
         _dashboardContainer.Add(_detailView);
@@ -504,6 +502,12 @@ public sealed partial class PocMainShell : IDisposable
         _addonsManagerView.Hide();
         _dashboardContainer.Add(_addonsManagerView);
         _addonsManagerView.LowerBelow(_nuvioTopPillContainer);
+        _accountView.Hide();
+        _dashboardContainer.Add(_accountView);
+        _accountView.LowerBelow(_nuvioTopPillContainer);
+        _diagView.Hide();
+        _dashboardContainer.Add(_diagView);
+        _diagView.LowerBelow(_nuvioTopPillContainer);
 
         // 4. Nuvio TV Floating Frosted Sidebar Drawer (floats over Home & all screens)
         _nuvioSidebar.SectionSelected += key =>

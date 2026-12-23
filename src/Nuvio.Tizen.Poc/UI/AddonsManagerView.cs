@@ -51,6 +51,7 @@ public sealed class AddonsManagerView : View
             TextColor = new Color(1f, 1f, 1f, 0.78f),
             Ellipsis = true
         };
+        NuvioUiComponents.ApplyFontWeight(subHeader, "bold");
         Add(subHeader);
 
         var actionsRow = new View
@@ -88,7 +89,7 @@ public sealed class AddonsManagerView : View
             PixelSize = 18f,
             TextColor = new Color(1f, 1f, 1f, 0.70f)
         };
-        NuvioUiComponents.ApplyFontWeight(_statusLabel, "semibold");
+        NuvioUiComponents.ApplyFontWeight(_statusLabel, "bold");
         Add(_statusLabel);
 
         _list = new NuvioVerticalList(NuvioThemeTokens.ViewportWidth, NuvioThemeTokens.ViewportHeight - 274f, gap: 6f)
@@ -163,19 +164,21 @@ public sealed class AddonsManagerView : View
                 TextColor = Color.White,
                 Ellipsis = true
             };
-            NuvioUiComponents.ApplyFontWeight(titleLbl, "semibold");
+            NuvioUiComponents.ApplyFontWeight(titleLbl, "bold");
             row.Add(titleLbl);
 
-            row.Add(new TextLabel
+            var urlLbl = new TextLabel
             {
                 Position = new Position(28, 48),
                 Size = new Size(1240, 26),
                 Text = url,
                 FontFamily = NuvioThemeTokens.PrimaryFontFamily,
                 PixelSize = 17f,
-                TextColor = new Color(1f, 1f, 1f, 0.68f),
+                TextColor = new Color(1f, 1f, 1f, 0.72f),
                 Ellipsis = true
-            });
+            };
+            NuvioUiComponents.ApplyFontWeight(urlLbl, "bold");
+            row.Add(urlLbl);
 
             var capturedUrl = url;
             var upBtn = CreateMiniNuvioButton("↑", 1320f, 18f, 84f, () => MoveAddonRequested?.Invoke(capturedUrl, -1));
@@ -232,7 +235,7 @@ public sealed class AddonsManagerView : View
             normalBackground: NuvioThemeTokens.FromHex("#737690", 0.62f),
             focusedBackground: NuvioThemeTokens.FromHex("#F2F2F7"),
             focusRingColor: Color.Transparent,
-            cornerRadius: 26f, focusedScale: 1.05f, borderless: true, enableDepthShadow: true);
+            cornerRadius: 26f, focusedScale: 1.05f, borderless: true, enableDepthShadow: false);
         var lbl = new TextLabel
         {
             Size = new Size(width, 52),
@@ -243,7 +246,7 @@ public sealed class AddonsManagerView : View
             HorizontalAlignment = HorizontalAlignment.Center,
             VerticalAlignment = VerticalAlignment.Center
         };
-        NuvioUiComponents.ApplyFontWeight(lbl, "semibold");
+        NuvioUiComponents.ApplyFontWeight(lbl, "bold");
         btn.Add(lbl);
         btn.FocusGained += (_, _) => lbl.TextColor = NuvioThemeTokens.FromHex("#1C1C1E");
         btn.FocusLost += (_, _) => lbl.TextColor = Color.White;
@@ -265,7 +268,7 @@ public sealed class AddonsManagerView : View
             normalBackground: normalBg,
             focusedBackground: focusedBg,
             focusRingColor: Color.Transparent,
-            cornerRadius: 26f, focusedScale: 1.06f, borderless: true, enableDepthShadow: true)
+            cornerRadius: 26f, focusedScale: 1.06f, borderless: true, enableDepthShadow: false)
         {
             Position = new Position(x, y)
         };
@@ -279,7 +282,7 @@ public sealed class AddonsManagerView : View
             HorizontalAlignment = HorizontalAlignment.Center,
             VerticalAlignment = VerticalAlignment.Center
         };
-        NuvioUiComponents.ApplyFontWeight(lbl, "semibold");
+        NuvioUiComponents.ApplyFontWeight(lbl, "bold");
         btn.Add(lbl);
         btn.FocusGained += (_, _) => lbl.TextColor = destructive ? Color.White : NuvioThemeTokens.FromHex("#1C1C1E");
         btn.FocusLost += (_, _) => lbl.TextColor = Color.White;

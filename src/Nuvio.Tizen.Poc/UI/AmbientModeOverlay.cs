@@ -17,9 +17,9 @@ namespace Nuvio.Tizen.Poc.UI;
 /// </summary>
 public sealed class AmbientModeOverlay : View
 {
-    private const uint SlideHoldMs = 10_500u;
-    private const int MotionDurationMs = 13_500;
-    private const int CrossfadeMs = 1300;
+    private const uint SlideHoldMs = 18_000u;
+    private const int MotionDurationMs = 22_000;
+    private const int CrossfadeMs = 1600;
     private const int OverlayFadeInMs = 900;
     private const int OverlayFadeOutMs = 400;
 

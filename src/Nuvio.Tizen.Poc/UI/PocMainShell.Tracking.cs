@@ -31,7 +31,7 @@ public sealed partial class PocMainShell
             ? settings.AnimeSkipClientId
             : NuvioBuildConfig.AnimeSkipClientId;
 
-    private void BindSettingsViewState()
+    private void BindSettingsViewState(bool? preservePosition = null)
     {
         var st = _store.Current;
         var availableCatalogs = _currentCatalogRows
@@ -45,7 +45,8 @@ public sealed partial class PocMainShell
             _trakt.IsConfigured,
             _simkl.IsConfigured,
             !string.IsNullOrWhiteSpace(NuvioBuildConfig.AnimeSkipClientId),
-            availableCatalogs);
+            availableCatalogs,
+            keepFocusIndex: preservePosition ?? (_activeScreen == ActiveScreen.Settings));
     }
 
     private void CancelTrackingAuthFlow()
