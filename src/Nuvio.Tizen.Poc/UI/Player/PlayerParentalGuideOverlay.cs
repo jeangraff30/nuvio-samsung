@@ -19,6 +19,8 @@ public sealed class PlayerParentalGuideOverlay : View
     private readonly View _descriptorsCol;
     private readonly global::Tizen.NUI.Timer _hideTimer;
     private bool _shownForCurrentPlayback;
+    private IReadOnlyList<string>? _externalDescriptors;
+    private MetaDetail? _lastShownMeta;
 
     public PlayerParentalGuideOverlay()
     {
@@ -84,20 +86,38 @@ public sealed class PlayerParentalGuideOverlay : View
     public void ResetForNewPlayback()
     {
         _shownForCurrentPlayback = false;
+        _externalDescriptors = null;
+        _lastShownMeta = null;
         _hideTimer.Stop();
         Hide();
+    }
+
+    public void SetExternalDescriptors(IReadOnlyList<string>? descriptors)
+    {
+        _externalDescriptors = descriptors is { Count: > 0 } ? descriptors : null;
+        if (_shownForCurrentPlayback && Visibility && _lastShownMeta is not null && _externalDescriptors is not null)
+        {
+            RenderDescriptors(_externalDescriptors);
+        }
     }
 
     public void ShowOnceForMeta(MetaDetail? meta)
     {
         if (_shownForCurrentPlayback || meta is null) return;
         _shownForCurrentPlayback = true;
+        _lastShownMeta = meta;
 
-        var (badgeText, badgeHex, needsBorder, descriptors) = ResolveParentalInfo(meta);
-        if (string.IsNullOrEmpty(badgeText))
+        var (badgeText, badgeHex, needsBorder, fallbackDescriptors) = ResolveParentalInfo(meta);
+        var descriptors = _externalDescriptors is { Count: > 0 } ? _externalDescriptors : fallbackDescriptors;
+        if (string.IsNullOrEmpty(badgeText) && (_externalDescriptors is null || _externalDescriptors.Count == 0))
         {
             Hide();
             return;
+        }
+        if (string.IsNullOrEmpty(badgeText))
+        {
+            badgeText = "PG";
+            badgeHex = "#F2C900";
         }
 
         _badgeLabel.Text = badgeText;
@@ -106,6 +126,16 @@ public sealed class PlayerParentalGuideOverlay : View
         _badgeBox.BorderlineWidth = needsBorder ? 2f : 0f;
         _badgeBox.BorderlineColor = needsBorder ? new Color(1f, 1f, 1f, 0.72f) : Color.Transparent;
 
+        RenderDescriptors(descriptors);
+
+        Show();
+        RaiseToTop();
+        _hideTimer.Stop();
+        _hideTimer.Start();
+    }
+
+    private void RenderDescriptors(IReadOnlyList<string> descriptors)
+    {
         while (_descriptorsCol.ChildCount > 0)
         {
             var child = _descriptorsCol.GetChildAt(0);
@@ -138,10 +168,6 @@ public sealed class PlayerParentalGuideOverlay : View
         }
 
         SizeHeight = totalH + 24f;
-        Show();
-        RaiseToTop();
-        _hideTimer.Stop();
-        _hideTimer.Start();
     }
 
     public void DismissImmediately()

@@ -58,6 +58,7 @@ public sealed partial class PocMainShell : IDisposable
     private readonly PosterImageCache _imageCache;
     private readonly TraktClient _trakt;
     private readonly SimklClient _simkl;
+    private readonly ParentalGuideClient _parentalGuide = new();
     private readonly string _lanUrl;
     private readonly string _tizenVersion;
     private readonly bool _isEmulator;
@@ -898,6 +899,7 @@ public sealed partial class PocMainShell : IDisposable
         _streamCts?.Dispose();
         _searchCts?.Cancel();
         _searchCts?.Dispose();
+        _parentalGuide.Dispose();
         _syncGate.Dispose();
     }
 }

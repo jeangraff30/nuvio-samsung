@@ -268,10 +268,32 @@ public sealed partial class PocMainShell
             AspectModeIndex = s.PreferredAspectModeIndex
         };
 
-        Interlocked.Increment(ref _playbackGeneration);
+        long playGen = Interlocked.Increment(ref _playbackGeneration);
         _activePlaybackRequest = enrichedReq;
         SetStatusMessage($"Abrindo stream: {enrichedReq.Title}...");
         _ = _player.PlayAsync(enrichedReq);
+
+        // Em paridade com ParentalGuideRepository do Android: busca descritores reais do IMDb sem bloquear o player
+        var imdbForGuide = !string.IsNullOrWhiteSpace(_currentMeta?.ImdbId) ? _currentMeta!.ImdbId : enrichedReq.ContentId;
+        if (!enrichedReq.IsTrailer && !string.IsNullOrWhiteSpace(imdbForGuide) && imdbForGuide!.StartsWith("tt", StringComparison.OrdinalIgnoreCase))
+        {
+            _ = Task.Run(async () =>
+            {
+                var info = await _parentalGuide.GetParentalGuideAsync(imdbForGuide).ConfigureAwait(false);
+                if (info is null || Interlocked.Read(ref _playbackGeneration) != playGen) return;
+                var descriptors = info.ToLocalizedDescriptors(3);
+                if (descriptors.Count > 0)
+                {
+                    UiThreadDispatcher.Post(() =>
+                    {
+                        if (Interlocked.Read(ref _playbackGeneration) == playGen && _player.IsInPlaybackMode)
+                        {
+                            _playerOverlay.SetParentalGuideDescriptors(descriptors);
+                        }
+                    });
+                }
+            });
+        }
     }
 
     public void HandleLanCommand(LanCommandRequest cmd)

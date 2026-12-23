@@ -1092,6 +1092,9 @@ public sealed class PlayerOverlayView : View
 
     public void SetLoadingStatusMessage(string msg) => _loadingOverlay.SetStatus(msg);
 
+    public void SetParentalGuideDescriptors(IReadOnlyList<string>? descriptors) =>
+        _parentalGuideOverlay.SetExternalDescriptors(descriptors);
+
     public void SetSkipIntervals(List<IntroSkipSegment> segments)
     {
         _skipIntervals = segments ?? new List<IntroSkipSegment>();
