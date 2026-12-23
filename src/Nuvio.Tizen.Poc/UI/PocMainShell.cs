@@ -238,7 +238,7 @@ public sealed partial class PocMainShell : IDisposable
 
         var trackingHttp = new HttpClient { Timeout = TimeSpan.FromSeconds(15) };
         _trakt = new TraktClient(trackingHttp, NuvioBuildConfig.TraktClientId, NuvioBuildConfig.TraktClientSecret);
-        _simkl = new SimklClient(trackingHttp, NuvioBuildConfig.SimklClientId);
+        _simkl = new SimklClient(trackingHttp, NuvioBuildConfig.SimklClientId, NuvioBuildConfig.SimklClientSecret);
 
         L.SetLanguage(_store.Current.Settings.AppLanguage);
         NuvioThemeTokens.ApplyAccentTheme(_store.Current.Settings.AccentTheme);

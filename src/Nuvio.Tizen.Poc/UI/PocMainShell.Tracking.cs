@@ -159,7 +159,9 @@ public sealed partial class PocMainShell
                 return;
             }
 
-            string qrUrl = pinInfo.VerificationUrl.TrimEnd('/') + "/" + pinInfo.UserCode;
+            string qrUrl = !string.IsNullOrWhiteSpace(pinInfo.VerificationUriComplete)
+                ? pinInfo.VerificationUriComplete!
+                : $"{pinInfo.VerificationUrl.TrimEnd('/')}?user_code={Uri.EscapeDataString(pinInfo.UserCode)}";
             UiThreadDispatcher.Post(() =>
                 _trackingAuthModal.ShowCode("Simkl", pinInfo.VerificationUrl, pinInfo.UserCode, qrUrl));
 
@@ -168,7 +170,7 @@ public sealed partial class PocMainShell
             while (!ct.IsCancellationRequested && DateTimeOffset.UtcNow < deadline)
             {
                 await Task.Delay(TimeSpan.FromSeconds(intervalSec), ct).ConfigureAwait(false);
-                var poll = await _simkl.PollPinAsync(pinInfo.UserCode, ct).ConfigureAwait(false);
+                var poll = await _simkl.PollPinAsync(pinInfo, ct).ConfigureAwait(false);
                 if (poll.Status == "approved" && poll.Session is not null)
                 {
                     _store.Update(s => s with { SimklSession = poll.Session });
@@ -183,7 +185,11 @@ public sealed partial class PocMainShell
                     await SyncSimklNowAsync(showToast: true).ConfigureAwait(false);
                     return;
                 }
-                if (poll.Status is "expired" or "failed")
+                if (poll.Status == "slow_down")
+                {
+                    intervalSec = Math.Min(15, intervalSec + 2);
+                }
+                else if (poll.Status is "expired" or "denied" or "failed")
                 {
                     NuvioDiagnosticsLog.Write("SYNC", $"Simkl Connect encerrado: status={poll.Status} err={poll.ErrorMessage}");
                     UiThreadDispatcher.Post(() =>

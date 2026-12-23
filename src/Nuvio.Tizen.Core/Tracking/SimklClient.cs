@@ -10,35 +10,40 @@ namespace Nuvio.Tizen.Core.Tracking;
 public sealed record SimklPinInfo
 {
     public string UserCode { get; init; } = string.Empty;
+    public string DeviceCode { get; init; } = string.Empty;
     public string VerificationUrl { get; init; } = "https://simkl.com/pin";
+    public string? VerificationUriComplete { get; init; }
     public int ExpiresInSeconds { get; init; } = 900;
     public int PollIntervalSeconds { get; init; } = 5;
+    public bool IsOAuth2DeviceFlow => !string.IsNullOrWhiteSpace(DeviceCode);
 }
 
 public sealed record SimklPollResult
 {
-    public string Status { get; init; } = "pending"; // pending, approved, expired, failed
+    public string Status { get; init; } = "pending"; // pending, slow_down, approved, expired, denied, failed
     public SimklAuthSession? Session { get; init; }
     public string? ErrorMessage { get; init; }
 }
 
 /// <summary>
-/// Cliente Simkl convertido do Nuvio Android (SimklAuthRepository / SimklApiClient / SimklMutationBodies):
-/// - OAuth PIN (/oauth/pin, /oauth/pin/{user_code}, /users/settings)
+/// Cliente Simkl compatível com o Nuvio Android e com apps Simkl OAuth 2.0:
+/// - OAuth 2.0 Device Flow (POST /oauth2/device + POST /oauth2/token) com fallback automático para PIN legado (/oauth/pin)
 /// - Scrobble (/scrobble/start, /scrobble/pause, /scrobble/stop)
-/// - Sync de assistidos (/sync/all-items/*/completed, /sync/history, /sync/history/remove)
-/// - Sync de biblioteca/plantowatch (/sync/all-items/*/plantowatch, /sync/add-to-list)
+/// - Sync de assistidos e biblioteca (/sync/all-items, /sync/history, /sync/history/remove, /sync/add-to-list)
 /// </summary>
 public sealed class SimklClient
 {
     private const string BaseUrl = "https://api.simkl.com";
+    private const string DeviceCodeGrantType = "urn:ietf:params:oauth:grant-type:device_code";
     private readonly HttpClient _http;
     private readonly string _clientId;
+    private readonly string _clientSecret;
 
-    public SimklClient(HttpClient httpClient, string clientId)
+    public SimklClient(HttpClient httpClient, string clientId, string? clientSecret = null)
     {
         _http = httpClient;
         _clientId = (clientId ?? string.Empty).Trim();
+        _clientSecret = (clientSecret ?? string.Empty).Trim();
     }
 
     public bool IsConfigured => !string.IsNullOrWhiteSpace(_clientId);
@@ -51,6 +56,76 @@ public sealed class SimklClient
             return null;
         }
 
+        // 1. Tenta o fluxo OAuth 2.0 Device Flow (padrão atual de apps Simkl: POST /oauth2/device)
+        var oauth2Pin = await TryStartOAuth2DeviceFlowAsync(ct).ConfigureAwait(false);
+        if (oauth2Pin is not null)
+        {
+            return oauth2Pin;
+        }
+
+        // 2. Fallback para o fluxo legado GET /oauth/pin (usado por apps Simkl PIN antigos como o Nuvio Android legado)
+        return await TryStartLegacyPinFlowAsync(ct).ConfigureAwait(false);
+    }
+
+    private async Task<SimklPinInfo?> TryStartOAuth2DeviceFlowAsync(CancellationToken ct)
+    {
+        try
+        {
+            var payload = new JsonObject { ["client_id"] = _clientId };
+            using var req = new HttpRequestMessage(HttpMethod.Post, BaseUrl + "/oauth2/device");
+            req.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
+            req.Headers.TryAddWithoutValidation("User-Agent", "NuvioTV/2.1");
+            req.Headers.TryAddWithoutValidation("simkl-api-key", _clientId);
+            req.Content = new StringContent(payload.ToJsonString(), Encoding.UTF8, "application/json");
+
+            using var resp = await _http.SendAsync(req, ct).ConfigureAwait(false);
+            var body = await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
+            if (!resp.IsSuccessStatusCode)
+            {
+                NuvioDiagnosticsLog.Write("SYNC", $"Simkl POST /oauth2/device retornou HTTP {(int)resp.StatusCode} (tentando /oauth/pin): {TruncateForLog(body)}");
+                return null;
+            }
+
+            var root = JsonNode.Parse(body)?.AsObject();
+            var deviceCode = root?["device_code"]?.GetValue<string>()?.Trim() ?? string.Empty;
+            var userCode = root?["user_code"]?.GetValue<string>()?.Trim() ?? string.Empty;
+            if (string.IsNullOrWhiteSpace(deviceCode) || string.IsNullOrWhiteSpace(userCode))
+            {
+                NuvioDiagnosticsLog.Write("SYNC", $"Simkl /oauth2/device resposta incompleta: {TruncateForLog(body)}");
+                return null;
+            }
+
+            var verifyUrl = root?["verification_uri"]?.GetValue<string>()?.Trim()
+                ?? root?["verification_url"]?.GetValue<string>()?.Trim()
+                ?? "https://simkl.com/pin";
+            var verifyComplete = root?["verification_uri_complete"]?.GetValue<string>()?.Trim();
+            int expiresIn = root?["expires_in"]?.GetValue<int>() ?? 900;
+            int interval = Math.Max(5, root?["interval"]?.GetValue<int>() ?? 5);
+
+            NuvioDiagnosticsLog.Write("SYNC", $"Simkl OAuth2 Device gerado: code={userCode}, url={verifyUrl}");
+            return new SimklPinInfo
+            {
+                UserCode = userCode,
+                DeviceCode = deviceCode,
+                VerificationUrl = verifyUrl,
+                VerificationUriComplete = string.IsNullOrWhiteSpace(verifyComplete) ? null : verifyComplete,
+                ExpiresInSeconds = expiresIn > 0 ? expiresIn : 900,
+                PollIntervalSeconds = interval
+            };
+        }
+        catch (OperationCanceledException)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            NuvioDiagnosticsLog.Write("SYNC", $"Simkl /oauth2/device exceção ({ex.GetType().Name}): {ex.Message}");
+            return null;
+        }
+    }
+
+    private async Task<SimklPinInfo?> TryStartLegacyPinFlowAsync(CancellationToken ct)
+    {
         using var req = CreateRequest(HttpMethod.Get, "/oauth/pin", null, null);
         using var resp = await _http.SendAsync(req, ct).ConfigureAwait(false);
         var body = await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
@@ -78,7 +153,7 @@ public sealed class SimklClient
         var verifyUrl = root["verification_uri"]?.GetValue<string>()
             ?? root["verification_url"]?.GetValue<string>()
             ?? "https://simkl.com/pin";
-        NuvioDiagnosticsLog.Write("SYNC", $"Simkl PIN gerado: code={userCode}, url={verifyUrl}");
+        NuvioDiagnosticsLog.Write("SYNC", $"Simkl PIN legado gerado: code={userCode}, url={verifyUrl}");
 
         return new SimklPinInfo
         {
@@ -87,6 +162,92 @@ public sealed class SimklClient
             ExpiresInSeconds = root["expires_in"]?.GetValue<int>() ?? 900,
             PollIntervalSeconds = Math.Max(5, root["interval"]?.GetValue<int>() ?? 5)
         };
+    }
+
+    public Task<SimklPollResult> PollPinAsync(SimklPinInfo pinInfo, CancellationToken ct = default)
+    {
+        if (pinInfo is null)
+        {
+            return Task.FromResult(new SimklPollResult { Status = "failed", ErrorMessage = "Sessão PIN inválida." });
+        }
+        return pinInfo.IsOAuth2DeviceFlow
+            ? PollOAuth2DeviceTokenAsync(pinInfo.DeviceCode, ct)
+            : PollPinAsync(pinInfo.UserCode, ct);
+    }
+
+    private async Task<SimklPollResult> PollOAuth2DeviceTokenAsync(string deviceCode, CancellationToken ct)
+    {
+        if (!IsConfigured || string.IsNullOrWhiteSpace(deviceCode))
+        {
+            return new SimklPollResult { Status = "failed", ErrorMessage = "SIMKL_CLIENT_ID não configurado." };
+        }
+
+        var payload = new JsonObject
+        {
+            ["client_id"] = _clientId,
+            ["device_code"] = deviceCode,
+            ["grant_type"] = DeviceCodeGrantType
+        };
+        if (!string.IsNullOrWhiteSpace(_clientSecret))
+        {
+            payload["client_secret"] = _clientSecret;
+        }
+
+        using var req = new HttpRequestMessage(HttpMethod.Post, BaseUrl + "/oauth2/token");
+        req.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
+        req.Headers.TryAddWithoutValidation("User-Agent", "NuvioTV/2.1");
+        req.Headers.TryAddWithoutValidation("simkl-api-key", _clientId);
+        req.Content = new StringContent(payload.ToJsonString(), Encoding.UTF8, "application/json");
+
+        using var resp = await _http.SendAsync(req, ct).ConfigureAwait(false);
+        var body = await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
+        JsonObject? root = null;
+        try { root = JsonNode.Parse(body)?.AsObject(); } catch { }
+
+        var err = root?["error"]?.GetValue<string>()?.Trim().ToLowerInvariant() ?? string.Empty;
+        if (err == "authorization_pending")
+        {
+            return new SimklPollResult { Status = "pending" };
+        }
+        if (err == "slow_down")
+        {
+            return new SimklPollResult { Status = "slow_down" };
+        }
+        if (err == "expired_token")
+        {
+            return new SimklPollResult { Status = "expired", ErrorMessage = "Código expirado." };
+        }
+        if (err == "access_denied")
+        {
+            return new SimklPollResult { Status = "denied", ErrorMessage = "Acesso negado pelo usuário." };
+        }
+
+        if (!resp.IsSuccessStatusCode)
+        {
+            NuvioDiagnosticsLog.Write("SYNC", $"Simkl /oauth2/token falhou HTTP {(int)resp.StatusCode}: {TruncateForLog(body)}");
+            var desc = root?["error_description"]?.GetValue<string>() ?? root?["message"]?.GetValue<string>();
+            return new SimklPollResult { Status = "failed", ErrorMessage = string.IsNullOrWhiteSpace(desc) ? $"HTTP {(int)resp.StatusCode}" : desc };
+        }
+
+        var token = root?["access_token"]?.GetValue<string>()?.Trim() ?? string.Empty;
+        if (!string.IsNullOrWhiteSpace(token))
+        {
+            var (username, accountId, accountType) = await FetchUserSettingsAsync(token, ct).ConfigureAwait(false);
+            return new SimklPollResult
+            {
+                Status = "approved",
+                Session = new SimklAuthSession
+                {
+                    AccessToken = token,
+                    Username = string.IsNullOrWhiteSpace(username) ? "Simkl" : username!,
+                    AccountId = accountId,
+                    AccountType = accountType ?? string.Empty
+                }
+            };
+        }
+
+        NuvioDiagnosticsLog.Write("SYNC", $"Simkl /oauth2/token resposta inesperada: {TruncateForLog(body)}");
+        return new SimklPollResult { Status = "failed", ErrorMessage = "Resposta inválida do Simkl." };
     }
 
     public async Task<SimklPollResult> PollPinAsync(string userCode, CancellationToken ct = default)
@@ -294,12 +455,12 @@ public sealed class SimklClient
 
         try
         {
-            using var req = CreateRequest(HttpMethod.Get, "/sync/all-items/", session.AccessToken, null, "extended=full");
+            using var req = CreateRequest(HttpMethod.Get, "/sync/all-items", session.AccessToken, null, "extended=full_anime_seasons&episode_watched_at=yes&include_all_episodes=yes");
             using var resp = await _http.SendAsync(req, ct).ConfigureAwait(false);
             if (!resp.IsSuccessStatusCode) return snapshot;
 
-            var root = JsonNode.Parse(await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false))?.AsObject();
-            if (root is null) return snapshot;
+            var parsed = JsonNode.Parse(await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false));
+            if (parsed is not JsonObject root) return snapshot;
 
             if (root["movies"] is JsonArray movies)
             {
@@ -459,10 +620,13 @@ public sealed class SimklClient
     private static string? ExtractPrimaryId(JsonObject? ids)
     {
         if (ids is null) return null;
-        var imdb = ids["imdb"]?.GetValue<string>();
+        var imdb = ids["imdb"]?.ToString()?.Trim();
         if (!string.IsNullOrWhiteSpace(imdb)) return imdb;
-        var tmdb = ids["tmdb"]?.GetValue<long?>();
-        if (tmdb is > 0) return $"tmdb:{tmdb.Value}";
+        var tmdbRaw = ids["tmdb"]?.ToString()?.Trim();
+        if (!string.IsNullOrWhiteSpace(tmdbRaw) && long.TryParse(tmdbRaw, out long tmdbVal) && tmdbVal > 0)
+        {
+            return $"tmdb:{tmdbVal}";
+        }
         return null;
     }
 
