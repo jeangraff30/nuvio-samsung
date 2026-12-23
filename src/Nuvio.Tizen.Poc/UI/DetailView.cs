@@ -637,8 +637,8 @@ public sealed class DetailView : View
                 BackgroundColor = new Color(0.14f, 0.15f, 0.17f, 0.52f),
                 CornerRadius = NuvioThemeTokens.UniformRadius(22f),
                 CornerRadiusPolicy = VisualTransformPolicyType.Absolute,
-                BorderlineWidth = 1.4f,
-                BorderlineColor = new Color(1f, 1f, 1f, 0.44f)
+                BorderlineWidth = 0.75f,
+                BorderlineColor = new Color(1f, 1f, 1f, 0.24f)
             };
             var eyebrowLbl = new TextLabel
             {
@@ -1007,13 +1007,10 @@ public sealed class DetailView : View
                 height: 54f,
                 normalBackground: isSelected ? new Color(1f, 1f, 1f, 0.24f) : Color.Transparent,
                 focusedBackground: Color.White,
-                focusRingColor: Color.White,
+                focusRingColor: Color.Transparent,
                 cornerRadius: 27f,
-                focusedScale: 1.05f)
-            {
-                BorderlineWidth = isSelected ? 1f : 0f,
-                BorderlineColor = new Color(1f, 1f, 1f, 0.28f)
-            };
+                focusedScale: 1.05f,
+                borderless: true);
             var lbl = new TextLabel
             {
                 Size = new Size(196, 54),
