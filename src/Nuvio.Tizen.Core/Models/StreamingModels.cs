@@ -557,6 +557,8 @@ public sealed record CatalogItem
     public string? Logo { get; init; }
     public string? Description { get; init; }
     public string? ReleaseInfo { get; init; }
+    public string? Released { get; init; }
+    public string? Status { get; init; }
     public string? ImdbRating { get; init; }
     public List<string> Genres { get; init; } = new();
     public string AddonBaseUrl { get; init; } = string.Empty;
@@ -567,6 +569,59 @@ public sealed record CatalogItem
     public string? TmdbId { get; init; }
     public string? LandscapePoster { get; init; }
     public string? Certification { get; init; }
+
+    /// <summary>
+    /// Verdadeiro quando o filme ou série já foi lançado até a data atual (UTC).
+    /// Filtra títulos com status não lançado (Planned, In Production, Post Production, Rumored)
+    /// ou data/ano de lançamento no futuro.
+    /// </summary>
+    public bool IsReleased => IsReleasedAsOf(DateTime.UtcNow.Date);
+
+    public bool IsReleasedAsOf(DateTime utcTodayDate)
+    {
+        if (!string.IsNullOrWhiteSpace(Status))
+        {
+            var st = Status.Trim().ToLowerInvariant();
+            if (st is "planned" or "rumored" or "in production" or "post production" or "upcoming" or "announced" or "pilot" or "canceled" or "cancelled")
+            {
+                return false;
+            }
+        }
+
+        if (!string.IsNullOrWhiteSpace(Released) &&
+            DateTimeOffset.TryParse(
+                Released,
+                System.Globalization.CultureInfo.InvariantCulture,
+                System.Globalization.DateTimeStyles.AssumeUniversal,
+                out var relDt))
+        {
+            return relDt.UtcDateTime.Date <= utcTodayDate.Date;
+        }
+
+        if (!string.IsNullOrWhiteSpace(ReleaseInfo))
+        {
+            var ri = ReleaseInfo.Trim();
+            if (ri.Length >= 10 &&
+                DateTimeOffset.TryParse(
+                    ri[..10],
+                    System.Globalization.CultureInfo.InvariantCulture,
+                    System.Globalization.DateTimeStyles.AssumeUniversal,
+                    out var riDt))
+            {
+                return riDt.UtcDateTime.Date <= utcTodayDate.Date;
+            }
+
+            if (ri.Length >= 4 &&
+                char.IsDigit(ri[0]) && char.IsDigit(ri[1]) && char.IsDigit(ri[2]) && char.IsDigit(ri[3]) &&
+                int.TryParse(ri[..4], System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out int year) &&
+                year > utcTodayDate.Year)
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
 
     public bool IsLandscapePoster =>
         string.Equals(PosterShape, "landscape", StringComparison.OrdinalIgnoreCase) ||

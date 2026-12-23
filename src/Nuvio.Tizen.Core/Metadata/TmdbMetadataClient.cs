@@ -162,6 +162,7 @@ public sealed class TmdbMetadataClient : IDisposable
                     Background = string.IsNullOrWhiteSpace(backdropPath) ? null : $"{TmdbBackdropBase}{backdropPath}",
                     Description = GetNullableStr(obj, "overview"),
                     ReleaseInfo = year,
+                    Released = releaseDate,
                     ImdbRating = rating,
                     AddonBaseUrl = "tmdb"
                 });
@@ -825,6 +826,7 @@ public sealed class TmdbMetadataClient : IDisposable
                 Background = string.IsNullOrWhiteSpace(backdropPath) ? null : $"{TmdbBackdropBase}{backdropPath}",
                 Description = GetNullableStr(obj, "overview"),
                 ReleaseInfo = year,
+                Released = releaseDate,
                 ImdbRating = rating,
                 AddonBaseUrl = "tmdb"
             });
@@ -1051,10 +1053,21 @@ public sealed class TmdbMetadataClient : IDisposable
                 ? item.ImdbRating
                 : (vote is > 0 ? vote.Value.ToString("0.0", CultureInfo.InvariantCulture) : null);
 
+            var releaseDate = isSeries
+                ? GetNullableStr(root, "first_air_date")
+                : GetNullableStr(root, "release_date");
+            var releaseYear = !string.IsNullOrWhiteSpace(releaseDate) && releaseDate!.Length >= 4
+                ? releaseDate[..4]
+                : item.ReleaseInfo;
+            var tmdbStatus = GetNullableStr(root, "status") ?? item.Status;
+
             var enriched = item with
             {
                 Name = string.IsNullOrWhiteSpace(ptTitle) ? item.Name : ptTitle!,
                 Description = ptDesc,
+                ReleaseInfo = FirstNonEmpty(releaseYear, item.ReleaseInfo),
+                Released = FirstNonEmpty(releaseDate, item.Released),
+                Status = tmdbStatus,
                 Background = cleanBackdrop,
                 Poster = bestPoster,
                 PosterShape = isLandscapePoster ? item.PosterShape : "poster",

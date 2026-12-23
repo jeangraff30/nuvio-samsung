@@ -451,4 +451,17 @@ public sealed class TmdbMetadataClientTests
         Assert.Equal("https://image.tmdb.org/t/p/w1280/clean_bg_only.jpg", enriched.Poster);
         Assert.Equal("https://image.tmdb.org/t/p/w1280/clean_bg_only.jpg", enriched.Background);
     }
+
+    [Fact]
+    public void CatalogItem_IsReleasedAsOf_Filters_Future_Dates_Years_And_Unreleased_Status()
+    {
+        var today = new DateTime(2026, 6, 15, 0, 0, 0, DateTimeKind.Utc);
+
+        Assert.True(new CatalogItem { Name = "Released Movie", Released = "2026-06-15", Status = "Released" }.IsReleasedAsOf(today));
+        Assert.True(new CatalogItem { Name = "Older Series", ReleaseInfo = "2024–", Status = "Returning Series" }.IsReleasedAsOf(today));
+        Assert.False(new CatalogItem { Name = "Future Exact Date", Released = "2026-12-18", Status = "Released" }.IsReleasedAsOf(today));
+        Assert.False(new CatalogItem { Name = "Future Year Only", ReleaseInfo = "2027" }.IsReleasedAsOf(today));
+        Assert.False(new CatalogItem { Name = "In Production", Released = "2026-01-01", Status = "In Production" }.IsReleasedAsOf(today));
+        Assert.False(new CatalogItem { Name = "Planned", Status = "Planned" }.IsReleasedAsOf(today));
+    }
 }

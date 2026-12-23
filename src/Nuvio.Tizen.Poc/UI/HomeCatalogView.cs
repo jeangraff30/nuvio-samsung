@@ -472,10 +472,20 @@ public sealed class HomeCatalogView : View
         if (enrichedById.Count == 0) return;
 
         bool activeHeroUpdated = false;
-        for (int i = 0; i < _heroSpotlights.Count; i++)
+        bool heroListChanged = false;
+        for (int i = _heroSpotlights.Count - 1; i >= 0; i--)
         {
             if (enrichedById.TryGetValue(_heroSpotlights[i].Id, out var updated))
             {
+                if (!updated.IsReleased)
+                {
+                    _heroSpotlights.RemoveAt(i);
+                    heroListChanged = true;
+                    if (i == _heroIndex) activeHeroUpdated = true;
+                    else if (i < _heroIndex) _heroIndex = Math.Max(0, _heroIndex - 1);
+                    continue;
+                }
+
                 _heroSpotlights[i] = updated;
                 if (i == _heroIndex)
                 {
@@ -488,9 +498,24 @@ public sealed class HomeCatalogView : View
             }
         }
 
-        if (activeHeroUpdated && _heroIndex < _heroSpotlights.Count)
+        if (heroListChanged)
         {
-            ApplyHeroItem(_heroSpotlights[_heroIndex], animate: true);
+            RefillHeroSpotlightsFromLoadedCatalogs();
+            if (_heroSpotlights.Count > 0)
+            {
+                _heroIndex = Math.Clamp(_heroIndex, 0, _heroSpotlights.Count - 1);
+                RebuildHeroDots();
+                activeHeroUpdated = true;
+            }
+            else
+            {
+                RebuildHeroDots();
+            }
+        }
+
+        if (activeHeroUpdated && _heroSpotlights.Count > 0 && _heroIndex < _heroSpotlights.Count)
+        {
+            ApplyHeroItem(_heroSpotlights[_heroIndex], animate: !heroListChanged);
         }
 
         foreach (var (id, updated) in enrichedById)
@@ -1846,6 +1871,7 @@ private void AddContinueWatchingRow(List<WatchProgressEntry> items)
                 foreach (var it in r.Items.Take(10))
                 {
                     if (string.IsNullOrWhiteSpace(it.Id)) continue;
+                    if (!it.IsReleased) continue;
                     if (string.IsNullOrWhiteSpace(it.Background ?? it.Poster)) continue;
                     if (skipWatched && _watchedContentIds.Contains(it.Id)) continue;
                     candidates.Add(it);
@@ -1920,6 +1946,36 @@ private void AddContinueWatchingRow(List<WatchProgressEntry> items)
             var first = _heroSpotlights[bestFirstIdx];
             _heroSpotlights.RemoveAt(bestFirstIdx);
             _heroSpotlights.Insert(0, first);
+        }
+    }
+
+    private void RefillHeroSpotlightsFromLoadedCatalogs()
+    {
+        const int maxSlides = 8;
+        if (_heroSpotlights.Count >= maxSlides) return;
+
+        var usedIds = new HashSet<string>(_heroSpotlights.Select(x => x.Id), StringComparer.OrdinalIgnoreCase);
+        var filteredCatalogs = _allCatalogRows
+            .Where(r => r.Items.Count > 0 && MatchesFilter(r.Type))
+            .ToList();
+
+        for (int pass = 0; pass < 2 && _heroSpotlights.Count < maxSlides; pass++)
+        {
+            bool skipWatched = pass == 0;
+            foreach (var row in filteredCatalogs)
+            {
+                foreach (var it in row.Items.Take(12))
+                {
+                    if (_heroSpotlights.Count >= maxSlides) return;
+                    if (string.IsNullOrWhiteSpace(it.Id) || !it.IsReleased) continue;
+                    if (string.IsNullOrWhiteSpace(it.Background ?? it.Poster)) continue;
+                    if (skipWatched && _watchedContentIds.Contains(it.Id)) continue;
+                    if (usedIds.Add(it.Id))
+                    {
+                        _heroSpotlights.Add(it);
+                    }
+                }
+            }
         }
     }
 

@@ -314,7 +314,9 @@ public sealed class StremioAddonClient : IDisposable
                 Background = resolvedBg,
                 Logo = resolvedLogo,
                 Description = GetNullableStr(node, "description"),
-                ReleaseInfo = GetNullableStr(node, "releaseInfo"),
+                ReleaseInfo = GetNullableStr(node, "releaseInfo") ?? GetNullableStr(node, "year"),
+                Released = GetNullableStr(node, "released"),
+                Status = GetNullableStr(node, "status"),
                 ImdbRating = GetNullableStr(node, "imdbRating"),
                 Genres = ReadStringList(node["genres"]),
                 AddonBaseUrl = CanonicalizeAddonUrl(addonBaseUrl)
