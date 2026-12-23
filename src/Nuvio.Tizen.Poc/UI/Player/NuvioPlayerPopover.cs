@@ -488,10 +488,10 @@ public sealed class NuvioPlayerPopover : View
                 if (_player is not null)
                 {
                     var res = _player.AutoSyncExternalSubtitle();
-                    _lastAutoSyncFeedback = res.Message;
+                    _lastAutoSyncFeedback = res.Reason;
                     if (res.Success && _lastSnap is not null)
                     {
-                        _lastSnap = _lastSnap with { SubtitleDelayMs = res.AppliedDelayMs };
+                        _lastSnap = _lastSnap with { SubtitleDelayMs = res.SuggestedDelayMs };
                     }
                 }
                 RebuildCurrentMode();
