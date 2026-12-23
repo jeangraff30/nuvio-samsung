@@ -58,6 +58,7 @@ public sealed partial class PocMainShell
 
     private async Task OpenDetailAsync(CatalogItem item, int? autoPlaySeason = null, int? autoPlayEpisode = null)
     {
+        StopInlineHeroTrailer();
         long detailGen = Interlocked.Increment(ref _detailGeneration);
         var prev = Interlocked.Exchange(ref _detailCts, new CancellationTokenSource());
         prev?.Cancel();

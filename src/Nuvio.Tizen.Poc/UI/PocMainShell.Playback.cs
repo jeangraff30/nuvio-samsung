@@ -340,6 +340,7 @@ public sealed partial class PocMainShell
 
     private async Task OpenDirectMovieStreamsAsync(CatalogItem item, bool forceManualPicker = false, EpisodeItem? episode = null)
     {
+        StopInlineHeroTrailer();
         string lookupId = item.Id;
         if (TmdbMetadataClient.TryParseTmdbNumericId(item.Id, out int tmdbId) && _tmdb.IsConfigured)
         {
@@ -1387,15 +1388,76 @@ public sealed partial class PocMainShell
         await OpenFromContinueWatchingAsync(wp).ConfigureAwait(false);
     }
 
-    private async Task PlayHeroTrailerAsync(CatalogItem item)
+    private void OnInlineTrailerStateChanged(bool playing)
     {
-        if (!_tmdb.IsConfigured)
+        if (playing)
         {
-            await OpenDetailAsync(item).ConfigureAwait(false);
+            bool canShowInline = _activeScreen is ActiveScreen.Home or ActiveScreen.Movies or ActiveScreen.Series &&
+                                 !_homeView.IsHeroCollapsed &&
+                                 !_player.IsInPlaybackMode &&
+                                 !_nuvioSidebar.IsOpen &&
+                                 !_exitDialog.IsOpen &&
+                                 !_streamPopup.IsOpen;
+            if (!canShowInline)
+            {
+                StopInlineHeroTrailer();
+                return;
+            }
+
+            _dashboardContainer.BackgroundColor = Color.Transparent;
+            _root.BackgroundColor = Color.Transparent;
+            _window.SetTransparency(true);
+            _window.BackgroundColor = Color.Transparent;
+            _windowTransparent = true;
+            _homeView.SetInlineTrailerState(playing: true, loading: false);
             return;
         }
 
-        FadeToBlackForPlayback($"Carregando trailer de {item.Name}...");
+        StopInlineHeroTrailer();
+    }
+
+    private void StopInlineHeroTrailer()
+    {
+        var prevCts = Interlocked.Exchange(ref _heroInlineTrailerCts, null);
+        try { prevCts?.Cancel(); } catch { }
+
+        _homeView.SetInlineTrailerState(playing: false, loading: false);
+        _dashboardContainer.BackgroundColor = NuvioThemeTokens.Background;
+
+        if (!_player.IsInPlaybackMode && _windowTransparent)
+        {
+            RestoreWindowOpaqueImmediate();
+        }
+
+        if (_player.IsInlineTrailerPlaying)
+        {
+            _ = _player.StopInlineTrailerAsync();
+        }
+    }
+
+    private async Task PlayHeroTrailerAsync(CatalogItem item)
+    {
+        // Clique no botão enquanto o trailer inline está tocando/carregando -> para e restaura a capa
+        if (_homeView.IsInlineTrailerActiveOrLoading || _player.IsInlineTrailerPlaying)
+        {
+            StopInlineHeroTrailer();
+            return;
+        }
+
+        if (!_tmdb.IsConfigured)
+        {
+            SetStatusMessage("Configure a chave TMDB para reproduzir trailers no destaque.");
+            return;
+        }
+
+        var cts = new CancellationTokenSource();
+        var prevCts = Interlocked.Exchange(ref _heroInlineTrailerCts, cts);
+        try { prevCts?.Cancel(); } catch { }
+        var ct = cts.Token;
+
+        _homeView.SetInlineTrailerState(playing: false, loading: true);
+        SetStatusMessage($"Carregando trailer no destaque: {item.Name}...");
+
         try
         {
             var stub = new MetaDetail
@@ -1413,26 +1475,131 @@ public sealed partial class PocMainShell
                 Genres = item.Genres
             };
 
-            var enriched = await _tmdb.EnrichMetaAsync(stub, "pt-BR").ConfigureAwait(false);
-            var trailer = enriched.Trailers.FirstOrDefault()
-                ?? (!string.IsNullOrWhiteSpace(enriched.TrailerKey)
-                    ? new TrailerVideoItem { Key = enriched.TrailerKey!, Name = enriched.TrailerName ?? "Trailer", Type = "Trailer", Language = "pt" }
-                    : null);
+            var enriched = await _tmdb.EnrichMetaAsync(stub, "pt-BR", ct).ConfigureAwait(false);
+            if (ct.IsCancellationRequested) return;
 
-            if (trailer is null)
+            var candidates = new List<TrailerVideoItem>();
+            if (enriched.Trailers.Count > 0)
             {
-                HidePlayTransitionCurtain();
-                await OpenDetailAsync(item).ConfigureAwait(false);
+                candidates.AddRange(enriched.Trailers.Take(3));
+            }
+            else if (!string.IsNullOrWhiteSpace(enriched.TrailerKey))
+            {
+                candidates.Add(new TrailerVideoItem { Key = enriched.TrailerKey!, Name = enriched.TrailerName ?? "Trailer", Type = "Trailer", Language = "pt" });
+            }
+
+            if (candidates.Count == 0)
+            {
+                UiThreadDispatcher.Post(() =>
+                {
+                    if (!ct.IsCancellationRequested)
+                    {
+                        _homeView.SetInlineTrailerState(playing: false, loading: false);
+                        SetStatusMessage($"Nenhum trailer encontrado para {item.Name}.");
+                    }
+                });
                 return;
             }
 
-            _currentMeta = enriched;
-            await PlayTrailerAsync(enriched, trailer).ConfigureAwait(false);
+            if (_isEmulator)
+            {
+                UiThreadDispatcher.Post(() =>
+                {
+                    if (!ct.IsCancellationRequested)
+                    {
+                        _homeView.SetInlineTrailerState(playing: false, loading: false);
+                        SetStatusMessage($"Trailer inline pronto ({candidates[0].Name}) — reprodução de vídeo ativa apenas na TV Samsung.");
+                    }
+                });
+                return;
+            }
+
+            var prefLang = _store.Current.Settings.PreferredAudioLanguage;
+            if (string.IsNullOrWhiteSpace(prefLang) || prefLang == "orig") prefLang = "pt";
+
+            YouTubeInnerTubeClient.ResolvedTrailerStream? resolved = null;
+            TrailerVideoItem? chosen = null;
+            foreach (var cand in candidates)
+            {
+                if (ct.IsCancellationRequested) return;
+                try
+                {
+                    resolved = await _youtube.ResolveTrailerAsync(
+                        cand.Key,
+                        preferredLanguage: prefLang,
+                        knownVideoLanguage: cand.Language,
+                        ct: ct).ConfigureAwait(false);
+                    if (resolved is not null)
+                    {
+                        chosen = cand;
+                        break;
+                    }
+                }
+                catch (OperationCanceledException) { return; }
+                catch { /* try next candidate */ }
+            }
+
+            if (ct.IsCancellationRequested) return;
+
+            if (resolved is null || chosen is null)
+            {
+                UiThreadDispatcher.Post(() =>
+                {
+                    if (!ct.IsCancellationRequested)
+                    {
+                        _homeView.SetInlineTrailerState(playing: false, loading: false);
+                        SetStatusMessage("Não foi possível carregar o trailer no destaque agora.");
+                    }
+                });
+                return;
+            }
+
+            string trailerPlaybackUrl = resolved.PlaybackUrl;
+            if (!string.IsNullOrWhiteSpace(resolved.FilteredHlsManifest))
+            {
+                try
+                {
+                    trailerPlaybackUrl = _proxy.RegisterInlineContent(
+                        resolved.FilteredHlsManifest,
+                        "application/vnd.nuvio.mpegurl; charset=utf-8",
+                        "hero-trailer.m3u8");
+                }
+                catch
+                {
+                    trailerPlaybackUrl = resolved.PlaybackUrl;
+                }
+            }
+
+            bool started = await _player.PlayInlineTrailerAsync(
+                trailerPlaybackUrl,
+                resolved.Headers,
+                $"{item.Name} · {chosen.Name}",
+                ct).ConfigureAwait(false);
+
+            if (!started && !ct.IsCancellationRequested)
+            {
+                UiThreadDispatcher.Post(() =>
+                {
+                    if (!ct.IsCancellationRequested)
+                    {
+                        _homeView.SetInlineTrailerState(playing: false, loading: false);
+                    }
+                });
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            // Cancelled cleanly
         }
         catch
         {
-            HidePlayTransitionCurtain();
-            await OpenDetailAsync(item).ConfigureAwait(false);
+            UiThreadDispatcher.Post(() =>
+            {
+                if (!ct.IsCancellationRequested)
+                {
+                    _homeView.SetInlineTrailerState(playing: false, loading: false);
+                }
+            });
         }
     }
 
@@ -1832,6 +1999,7 @@ public sealed partial class PocMainShell
     {
         if (playing)
         {
+            StopInlineHeroTrailer();
             CancelExitShieldTimer();
             _exitShield.Hide();
 

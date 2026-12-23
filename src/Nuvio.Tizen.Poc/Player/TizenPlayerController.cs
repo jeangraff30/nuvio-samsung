@@ -134,6 +134,8 @@ public sealed class TizenPlayerController : IDisposable
     private List<string> _compatWarnings = new();
     private bool _isInPlaybackMode;
     private bool _isEmulatorPreview;
+    private volatile bool _isInlineTrailerPlaying;
+    private CancellationTokenSource? _inlineTrailerCts;
     private bool _previewPaused;
     private bool _hudVisibleHint;
     private bool _wasPlayingBeforePause;
@@ -141,6 +143,7 @@ public sealed class TizenPlayerController : IDisposable
 
     public bool IsInPlaybackMode => _isInPlaybackMode;
     public bool IsEmulatorPreview => _isEmulatorPreview;
+    public bool IsInlineTrailerPlaying => _isInlineTrailerPlaying;
     public bool IsPlaying => _isEmulatorPreview ? !_previewPaused : _player?.State == PlayerState.Playing;
     public bool IsPaused => _isEmulatorPreview ? _previewPaused : _player?.State == PlayerState.Paused;
     public long LastPositionMs => _lastPositionMs;
@@ -175,6 +178,7 @@ public sealed class TizenPlayerController : IDisposable
     public event Action<string>? SmartSubtitleStatusChanged;
     public event Action<bool, string>? PlaybackModeChanged;
     public event Action? PlaybackStarted;
+    public event Action<bool>? InlineTrailerStateChanged;
     /// <summary>
     /// Fired synchronously on the UI thread immediately BEFORE native Player.Stop()/Unprepare()
     /// tears down the hardware video plane, so the shell can restore an opaque window first
@@ -198,6 +202,11 @@ public sealed class TizenPlayerController : IDisposable
 
     public async Task PlayAsync(StreamPlaybackRequest request)
     {
+        // Stop any active inline Hero trailer before entering full-screen playback
+        var prevInlineCts = Interlocked.Exchange(ref _inlineTrailerCts, null);
+        try { prevInlineCts?.Cancel(); } catch { }
+        _isInlineTrailerPlaying = false;
+
         // Cancel any in-flight PrepareAsync BEFORE waiting on _opLock so switching/stopping never deadlocks!
         var nextCts = new CancellationTokenSource();
         var prevCts = Interlocked.Exchange(ref _activePlayCts, nextCts);
@@ -776,6 +785,147 @@ public sealed class TizenPlayerController : IDisposable
                 _player = null;
             }
         });
+
+    /// <summary>
+    /// Reproduz um trailer inline diretamente no plano de fundo do Hero da Home (sem abrir PlayerOverlayView).
+    /// Mantém a janela opaca até o primeiro frame ficar pronto e só então notifica InlineTrailerStateChanged(true).
+    /// </summary>
+    public async Task<bool> PlayInlineTrailerAsync(
+        string url,
+        IReadOnlyDictionary<string, string>? headers,
+        string title,
+        CancellationToken ct = default)
+    {
+        if (string.IsNullOrWhiteSpace(url) || _isInPlaybackMode) return false;
+
+        var nextCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        var prevCts = Interlocked.Exchange(ref _inlineTrailerCts, nextCts);
+        try { prevCts?.Cancel(); } catch { }
+
+        await _opLock.WaitAsync().ConfigureAwait(false);
+        try
+        {
+            var token = nextCts.Token;
+            if (token.IsCancellationRequested || _isInPlaybackMode) return false;
+
+            await ResetNativePlayerOnUiThreadAsync().ConfigureAwait(false);
+            if (token.IsCancellationRequested || _isInPlaybackMode) return false;
+
+            bool useProxy = headers is { Count: > 0 };
+            var probe = await ResolveFinalDirectUrlAsync(url, headers, token).ConfigureAwait(false);
+            if (token.IsCancellationRequested || _isInPlaybackMode) return false;
+
+            if (!useProxy && probe.IsOctetStream && !string.IsNullOrEmpty(probe.SniffedMimeType))
+            {
+                useProxy = true;
+            }
+
+            string playbackUrl = useProxy
+                ? _proxy.RegisterStream(
+                    url,
+                    headers,
+                    probe.SniffedMimeType,
+                    probe.SniffedExtension,
+                    pinnedResolvedUrl: probe.FinalUrl,
+                    headCache: probe.HeadBootstrapBytes,
+                    totalContentLength: probe.ContentLength,
+                    tailCache: probe.TailBootstrapBytes,
+                    tailCacheStartOffset: probe.TailBootstrapStartOffset)
+                : probe.FinalUrl;
+
+            _isInlineTrailerPlaying = true;
+            NuvioDiagnosticsLog.Write("PLAYER", $"Trailer inline no Hero iniciando: {title} (proxy={useProxy})");
+
+            await SetSourceAndPrepareAsync(playbackUrl, useProxy, headers, token).ConfigureAwait(false);
+            if (token.IsCancellationRequested || _isInPlaybackMode || !_isInlineTrailerPlaying)
+            {
+                _isInlineTrailerPlaying = false;
+                await ForceAbortNativePlayerOnUiThreadAsync().ConfigureAwait(false);
+                return false;
+            }
+
+            await RunOnUiAsync(() =>
+            {
+                if (_player is null || token.IsCancellationRequested || _isInPlaybackMode || !_isInlineTrailerPlaying) return;
+                try
+                {
+                    _player.DisplaySettings.Mode = PlayerDisplayMode.CroppedFull;
+                    _player.DisplaySettings.IsVisible = true;
+                }
+                catch { /* ignore */ }
+                _player.Start();
+                InlineTrailerStateChanged?.Invoke(true);
+            }).ConfigureAwait(false);
+
+            if (!token.IsCancellationRequested && _isInlineTrailerPlaying && !_isInPlaybackMode)
+            {
+                await Task.Delay(100, token).ConfigureAwait(false);
+                await RunOnUiAsync(() =>
+                {
+                    if (_player is null || token.IsCancellationRequested || !_isInlineTrailerPlaying || _player.State != PlayerState.Playing) return;
+                    try
+                    {
+                        _player.DisplaySettings.IsVisible = false;
+                        _player.DisplaySettings.IsVisible = true;
+                        _player.DisplaySettings.Mode = PlayerDisplayMode.CroppedFull;
+                    }
+                    catch { /* ignore */ }
+                }).ConfigureAwait(false);
+            }
+
+            return true;
+        }
+        catch (OperationCanceledException)
+        {
+            return false;
+        }
+        catch (Exception ex)
+        {
+            NuvioDiagnosticsLog.Write("PLAYER", $"Trailer inline falhou: {ex.Message}");
+            bool wasActive = _isInlineTrailerPlaying;
+            _isInlineTrailerPlaying = false;
+            await ForceAbortNativePlayerOnUiThreadAsync().ConfigureAwait(false);
+            if (wasActive)
+            {
+                UiThreadDispatcher.Post(() => InlineTrailerStateChanged?.Invoke(false));
+            }
+            return false;
+        }
+        finally
+        {
+            _opLock.Release();
+        }
+    }
+
+    public async Task StopInlineTrailerAsync()
+    {
+        var prevCts = Interlocked.Exchange(ref _inlineTrailerCts, null);
+        try { prevCts?.Cancel(); } catch { }
+
+        bool wasActive = _isInlineTrailerPlaying;
+        _isInlineTrailerPlaying = false;
+        if (_isInPlaybackMode) return;
+
+        await RunOnUiAsync(() =>
+        {
+            if (_isInPlaybackMode || _player is null) return;
+            try
+            {
+                if (_player.State is PlayerState.Playing or PlayerState.Paused) _player.Stop();
+                if (_player.State != PlayerState.Idle) _player.Unprepare();
+            }
+            catch
+            {
+                try { _player.Dispose(); } catch { }
+                _player = null;
+            }
+        }).ConfigureAwait(false);
+
+        if (wasActive)
+        {
+            NuvioDiagnosticsLog.Write("PLAYER", "Trailer inline no Hero encerrado");
+        }
+    }
 
     public async Task StopAsync()
     {
@@ -1960,6 +2110,13 @@ public sealed class TizenPlayerController : IDisposable
         {
             UiThreadDispatcher.Post(() =>
             {
+                if (_isInlineTrailerPlaying && !_isInPlaybackMode)
+                {
+                    NuvioDiagnosticsLog.Write("PLAYER", $"Trailer inline ErrorOccurred: {e.Error}");
+                    _isInlineTrailerPlaying = false;
+                    InlineTrailerStateChanged?.Invoke(false);
+                    return;
+                }
                 _lastError = $"PlayerError: {e.Error}";
                 NuvioDiagnosticsLog.Write("PLAYER", $"ErrorOccurred: {e.Error} (started={_hasVideoStarted}, pos={_lastPositionMs}ms)");
                 EmitTelemetryNow();
@@ -1994,6 +2151,13 @@ public sealed class TizenPlayerController : IDisposable
         {
             UiThreadDispatcher.Post(() =>
             {
+                if (_isInlineTrailerPlaying && !_isInPlaybackMode)
+                {
+                    NuvioDiagnosticsLog.Write("PLAYER", "Trailer inline concluído");
+                    _isInlineTrailerPlaying = false;
+                    InlineTrailerStateChanged?.Invoke(false);
+                    return;
+                }
                 _lastPositionMs = _durationMs;
                 EmitProgressCheckpointNow(force: true);
                 if (!_finishedFired && _activeRequest is not null)

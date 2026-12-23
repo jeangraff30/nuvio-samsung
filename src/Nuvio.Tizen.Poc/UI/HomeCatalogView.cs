@@ -101,6 +101,7 @@ public sealed class HomeCatalogView : View
     private readonly ImageView _heroLibIcon;
     private readonly NuvioFocusableCard _heroInfoBtn;
     private readonly NuvioFocusableCard _heroTrailerBtn;
+    private readonly ImageView _heroTrailerIcon;
     private readonly NuvioFocusableCard _heroNextBtn;
     private readonly View _dotsContainer;
     private readonly List<View> _dotViews = new();
@@ -129,6 +130,9 @@ public sealed class HomeCatalogView : View
     private HeroScrollStage _heroStage = HeroScrollStage.Expanded;
     private bool _heroCollapsed;
     private bool _autoRotatePaused;
+    private bool _inlineTrailerActive;
+    private bool _inlineTrailerLoading;
+    private Animation? _heroTrailerFadeAnim;
     private long _lastManualHeroSwitchTicks;
     private Animation? _heroTransitionAnim;
     private global::Tizen.NUI.Timer? _hydrateDebounceTimer;
@@ -141,12 +145,14 @@ public sealed class HomeCatalogView : View
 
     public string ActiveFilter => _activeFilter;
     public bool IsHeroCollapsed => _heroCollapsed;
+    public bool IsInlineTrailerActiveOrLoading => _inlineTrailerActive || _inlineTrailerLoading;
     public IReadOnlyList<CatalogItem> HeroSpotlights => _heroSpotlights;
 
     public event Action<CatalogItem>? ItemActivated;
     public event Action<CatalogItem>? ItemLongPressed;
     public event Action<CatalogItem>? HeroPlayRequested;
     public event Action<CatalogItem>? HeroTrailerRequested;
+    public event Action? InlineTrailerCancelRequested;
     public event Action<CatalogItem>? HeroToggleLibraryRequested;
     public event Action<WatchProgressEntry>? ContinueWatchingFocused;
     public event Action<WatchProgressEntry>? ContinueWatchingActivated;
@@ -302,7 +308,7 @@ public sealed class HomeCatalogView : View
         };
         _heroContentLayer.Add(_heroInfoBtn);
 
-        _heroTrailerBtn = NuvioUiComponents.CreateCircularIconButton(498f, 732f, "ic_nuvio_trailer.svg", out _, diameter: 64f, iconSize: 32f);
+        _heroTrailerBtn = NuvioUiComponents.CreateCircularIconButton(498f, 732f, "ic_nuvio_trailer.svg", out _heroTrailerIcon, diameter: 64f, iconSize: 32f);
         _heroTrailerBtn.FocusGained += (_, _) => { RememberHeroFocus(_heroTrailerBtn); RestoreHeroExpanded(); };
         _heroTrailerBtn.Activated += (_, _) =>
         {
@@ -406,6 +412,61 @@ public sealed class HomeCatalogView : View
 
     public void SetAutoRotatePaused(bool paused) => _autoRotatePaused = paused;
 
+    public void SetInlineTrailerState(bool playing, bool loading)
+    {
+        _inlineTrailerActive = playing;
+        _inlineTrailerLoading = loading;
+        _autoRotatePaused = playing || loading;
+
+        try
+        {
+            _heroTrailerIcon.ResourceUrl = NuvioUiComponents.IconPath((playing || loading) ? "ic_player_close.svg" : "ic_nuvio_trailer.svg");
+        }
+        catch { /* ignore */ }
+
+        try
+        {
+            _heroTrailerFadeAnim?.Stop();
+            _heroTrailerFadeAnim?.Dispose();
+            _heroTrailerFadeAnim = null;
+        }
+        catch { /* ignore */ }
+
+        if (playing)
+        {
+            try
+            {
+                _heroCrossfadeAnim?.Stop();
+                _heroBackdropPrev.Hide();
+                _heroBackdropPrev.PositionX = 0f;
+            }
+            catch { /* ignore */ }
+
+            BackgroundColor = Color.Transparent;
+            _heroBackdrop.PositionX = 0f;
+            try
+            {
+                _heroTrailerFadeAnim = new Animation(340)
+                {
+                    DefaultAlphaFunction = new AlphaFunction(AlphaFunction.BuiltinFunctions.EaseOutSine)
+                };
+                _heroTrailerFadeAnim.AnimateTo(_heroBackdrop, "Opacity", 0.0f);
+                _heroTrailerFadeAnim.Play();
+            }
+            catch
+            {
+                _heroBackdrop.Opacity = 0.0f;
+            }
+        }
+        else
+        {
+            // Restaura fundo e capa opacos IMEDIATAMENTE antes de desligar o vídeo nativo (zero vazamento da TV!)
+            BackgroundColor = NuvioThemeTokens.SlateBackground;
+            _heroBackdrop.PositionX = 0f;
+            _heroBackdrop.Opacity = _heroStage == HeroScrollStage.Collapsed ? 0.0f : 1.0f;
+        }
+    }
+
     public void BindTopPillTarget(View? topPill)
     {
         _topPillTarget = topPill;
@@ -431,6 +492,7 @@ public sealed class HomeCatalogView : View
     public void SetContentFilter(string filter)
     {
         if (string.Equals(_activeFilter, filter, StringComparison.OrdinalIgnoreCase)) return;
+        if (IsInlineTrailerActiveOrLoading) InlineTrailerCancelRequested?.Invoke();
         _activeFilter = filter;
         _lastDataSignature = string.Empty;
         ResetScrollToTop();
@@ -1546,27 +1608,27 @@ private void AddContinueWatchingRow(List<WatchProgressEntry> items)
                     _heroCrossfadeAnim?.Dispose();
 
                     _heroBackdropPrev.Position = new Position(0f, _heroBackdrop.PositionY);
-                    _heroBackdropPrev.Opacity = _heroBackdrop.Opacity;
+                    _heroBackdropPrev.Opacity = 1.0f;
                     _heroBackdropPrev.ResourceUrl = prevUrl;
                     _heroBackdropPrev.Show();
 
-                    // Arte do destaque em SLIDE horizontal + descrições/logo/meta em FADE puro (sem deslizar o texto)
-                    _heroBackdrop.PositionX = dir * 130f;
-                    _heroBackdrop.Opacity = 0f;
+                    // Slide horizontal completo da capa de fundo (1920px direita->esquerda ou esquerda->direita)
+                    // + fade puro na logo/título/descrição (sem deslocar o texto)
+                    float slideW = NuvioThemeTokens.ViewportWidth;
+                    _heroBackdrop.Position = new Position(dir * slideW, _heroBackdrop.PositionY);
+                    _heroBackdrop.Opacity = 1.0f;
                     _imageCache.LoadInto(_heroBackdrop, bgUrl, isBackdrop: true);
 
                     _heroTextGroup.PositionX = 0f;
                     _heroTextGroup.Opacity = 0f;
 
-                    _heroCrossfadeAnim = new Animation(500)
+                    _heroCrossfadeAnim = new Animation(540)
                     {
                         DefaultAlphaFunction = new AlphaFunction(new Vector2(0.22f, 1.0f), new Vector2(0.36f, 1.0f))
                     };
-                    _heroCrossfadeAnim.AnimateTo(_heroBackdropPrev, "PositionX", -dir * 130f);
-                    _heroCrossfadeAnim.AnimateTo(_heroBackdropPrev, "Opacity", 0.0f);
+                    _heroCrossfadeAnim.AnimateTo(_heroBackdropPrev, "PositionX", -dir * slideW);
                     _heroCrossfadeAnim.AnimateTo(_heroBackdrop, "PositionX", 0.0f);
-                    _heroCrossfadeAnim.AnimateTo(_heroBackdrop, "Opacity", 1.0f);
-                    _heroCrossfadeAnim.AnimateTo(_heroTextGroup, "Opacity", 1.0f, 60, 400);
+                    _heroCrossfadeAnim.AnimateTo(_heroTextGroup, "Opacity", 1.0f, 90, 400);
                     _heroCrossfadeAnim.Finished += (_, _) =>
                     {
                         _heroBackdropPrev.Hide();
@@ -1649,6 +1711,7 @@ private void AddContinueWatchingRow(List<WatchProgressEntry> items)
     private void CycleSpotlight(int delta)
     {
         if (_heroSpotlights.Count <= 1) return;
+        if (IsInlineTrailerActiveOrLoading) InlineTrailerCancelRequested?.Invoke();
         _heroIndex = (_heroIndex + delta + _heroSpotlights.Count) % _heroSpotlights.Count;
         ApplyHeroItem(_heroSpotlights[_heroIndex], animate: true, slideDirection: delta);
         UpdateHeroDotsVisual();
@@ -1773,6 +1836,7 @@ private void AddContinueWatchingRow(List<WatchProgressEntry> items)
 
     private void OnRowEntered(int rowIdx, int colIdx)
     {
+        if (IsInlineTrailerActiveOrLoading) InlineTrailerCancelRequested?.Invoke();
         SetActiveRowHeader(rowIdx, colIdx);
         ScheduleHydrateRowsAround(rowIdx);
         if (_rowBindings.Count > 0 && rowIdx >= _rowBindings.Count - 4)
@@ -2156,6 +2220,7 @@ private void AddContinueWatchingRow(List<WatchProgressEntry> items)
     {
         if (e.Key.State == Key.StateType.Down && e.Key.KeyPressedName == "Left")
         {
+            if (IsInlineTrailerActiveOrLoading) InlineTrailerCancelRequested?.Invoke();
             OpenSidebarRequested?.Invoke();
             return true;
         }

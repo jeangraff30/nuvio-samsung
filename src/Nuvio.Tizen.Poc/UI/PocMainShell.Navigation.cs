@@ -141,6 +141,13 @@ public sealed partial class PocMainShell
             return true;
         }
 
+        // Na Home com trailer inline tocando/carregando no destaque: Voltar encerra o trailer e restaura a capa
+        if (_homeView.IsInlineTrailerActiveOrLoading || _player.IsInlineTrailerPlaying)
+        {
+            StopInlineHeroTrailer();
+            return true;
+        }
+
         // Na Home rolada abaixo do destaque: Voltar retorna suavemente ao topo (Destaque)
         if (_homeView.ScrollBackToTopIfScrolled())
         {
@@ -193,6 +200,7 @@ public sealed partial class PocMainShell
 
     private void OpenSeeAll(CatalogRowData row)
     {
+        StopInlineHeroTrailer();
         _originBeforeSeeAll = _activeScreen is ActiveScreen.Series or ActiveScreen.Movies ? _activeScreen : ActiveScreen.Home;
         _activeScreen = ActiveScreen.SeeAll;
         UpdateTopBarVisibilityForScreen();
@@ -302,6 +310,7 @@ public sealed partial class PocMainShell
 
     private void ShowSection(ActiveScreen section, bool moveFocusToContent, bool preserveScrollPosition = false)
     {
+        StopInlineHeroTrailer();
         _activeScreen = section;
         UpdateTopBarVisibilityForScreen();
         UpdateNuvioTopPillLabel();
@@ -448,6 +457,7 @@ public sealed partial class PocMainShell
 
     private void OpenNuvioSidebar()
     {
+        StopInlineHeroTrailer();
         _focusBeforeSidebar = FocusManager.Instance.GetCurrentFocusView();
         _homeView.SetAutoRotatePaused(true);
         _nuvioSidebar.Open(_activeScreen.ToString());

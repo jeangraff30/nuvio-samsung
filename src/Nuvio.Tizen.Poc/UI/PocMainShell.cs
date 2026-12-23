@@ -133,6 +133,7 @@ public sealed partial class PocMainShell : IDisposable
     private CancellationTokenSource? _discoverCts;
     private CancellationTokenSource? _collectionCts;
     private CancellationTokenSource? _streamCts;
+    private CancellationTokenSource? _heroInlineTrailerCts;
     private CancellationTokenSource? _searchCts;
     private readonly Dictionary<string, (List<CatalogItem> Movies, List<CatalogItem> Series)> _searchCache = new(StringComparer.OrdinalIgnoreCase);
     private readonly System.Collections.Concurrent.ConcurrentDictionary<string, (DateTimeOffset CachedAt, MetaDetail Meta)> _detailMetaCache = new(StringComparer.OrdinalIgnoreCase);
@@ -294,6 +295,7 @@ public sealed partial class PocMainShell : IDisposable
                 _ = OpenDetailAsync(item);
         };
         _homeView.HeroTrailerRequested += item => _ = PlayHeroTrailerAsync(item);
+        _homeView.InlineTrailerCancelRequested += StopInlineHeroTrailer;
         _homeView.HeroToggleLibraryRequested += item => _ = ToggleLibraryForCatalogItemAsync(item);
         _homeView.ContinueWatchingFocused += TriggerContinueWatchingPrefetch;
         _homeView.ContinueWatchingActivated += wp => _ = OpenFromContinueWatchingAsync(wp);
@@ -733,6 +735,7 @@ public sealed partial class PocMainShell : IDisposable
         _player.PlaybackExiting += OnPlaybackExiting;
         _player.PlaybackModeChanged += OnPlaybackModeChanged;
         _player.PlaybackStarted += OnPlayerPlaybackStarted;
+        _player.InlineTrailerStateChanged += OnInlineTrailerStateChanged;
         _player.TelemetryUpdated += OnPlayerTelemetryUpdated;
         _player.ProgressCheckpoint += OnPlayerProgressCheckpoint;
         _player.PlaybackFinished += OnPlayerPlaybackFinished;
