@@ -80,18 +80,11 @@ public sealed class NuvioPlayerPopover : View
         Position = new Position(0, 0);
         BackgroundColor = Color.Transparent;
 
-        // Exact same Nuvio TV Liquid Glass capsule as Home Sidebar (#1C1C1E @ 0.78, radius 38, ZERO outer border)
-        _card = new View
-        {
-            Position = new Position(CardX, 340f),
-            Size = new Size(CardWidth, 420f),
-            BackgroundColor = NuvioThemeTokens.FromHex("#1C1C1E", 0.78f),
-            CornerRadius = NuvioThemeTokens.UniformRadius(38f),
-            CornerRadiusPolicy = VisualTransformPolicyType.Absolute,
-            BorderlineWidth = 0f
-        };
-        UiAnimationHelper.TryApplyBackgroundBlur(_card, 38f);
-        NuvioUiComponents.ApplyDepthShadow(_card, blurRadius: 34f, opacity: 0.62f, offsetY: 16f, extents: 6f);
+        // Universal Liquid Glass capsule matching Home Sidebar (#1C1C1E @ 0.78, radius 40, blur 38, ZERO outer border)
+        _card = NuvioUiComponents.CreateFrostedGlassPanel(
+            CardX, 340f, CardWidth, 420f,
+            cornerRadius: NuvioUiComponents.GlassPanelCornerRadius,
+            pivotPoint: Position.PivotPointBottomRight);
         Add(_card);
 
         _headerLabel = new TextLabel

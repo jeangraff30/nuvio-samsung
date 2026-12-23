@@ -31,27 +31,13 @@ public sealed class PosterOptionsOverlay : View
         Position = new Position(0, 0);
         BackgroundColor = Color.Transparent;
 
-        _scrim = new View
-        {
-            Size = new Size(NuvioThemeTokens.ViewportWidth, NuvioThemeTokens.ViewportHeight),
-            Position = new Position(0, 0),
-            BackgroundColor = new Color(0f, 0f, 0f, 0.14f)
-        };
+        _scrim = NuvioUiComponents.CreateGlassScrim(0.14f);
         Add(_scrim);
 
-        _card = new View
-        {
-            Position = new Position(460, 260),
-            Size = new Size(MenuWidth, 380),
-            BackgroundColor = NuvioThemeTokens.FromHex("#23262F", 0.84f),
-            CornerRadius = NuvioThemeTokens.UniformRadius(36f),
-            CornerRadiusPolicy = VisualTransformPolicyType.Absolute,
-            BorderlineWidth = 1.3f,
-            BorderlineColor = new Color(1f, 1f, 1f, 0.22f),
-            PivotPoint = Position.PivotPointTopLeft
-        };
-        UiAnimationHelper.TryApplyBackgroundBlur(_card, 40f);
-        NuvioUiComponents.ApplyDepthShadow(_card, blurRadius: 42f, opacity: 0.68f, offsetY: 16f, extents: 8f);
+        _card = NuvioUiComponents.CreateFrostedGlassPanel(
+            460f, 260f, MenuWidth, 380f,
+            cornerRadius: NuvioUiComponents.GlassPanelCornerRadius,
+            pivotPoint: Position.PivotPointTopLeft);
         Add(_card);
 
         _buttonsHost = new View
@@ -195,52 +181,15 @@ public sealed class PosterOptionsOverlay : View
         int idx = _buttons.Count;
         float y = idx * (ItemHeight + ItemGap);
 
-        var btn = new NuvioFocusableCard(
+        var btn = NuvioUiComponents.CreateGlassMenuItem(
+            x: 0f,
+            y: y,
             width: ItemWidth,
             height: ItemHeight,
-            normalBackground: Color.Transparent,
-            focusedBackground: Color.White,
-            focusRingColor: Color.Transparent,
-            cornerRadius: ItemHeight / 2f,
-            focusedScale: 1.03f,
-            borderless: true)
-        {
-            Position = new Position(0, y)
-        };
-
-        var normalColor = isDestructive ? NuvioThemeTokens.Error : Color.White;
-        var icon = NuvioUiComponents.CreateMonochromeIcon(iconFile, 18f, (ItemHeight - 24f) / 2f, 24f, normalColor);
-        btn.Add(icon);
-
-        var lbl = new TextLabel
-        {
-            Position = new Position(56, 0),
-            Size = new Size(ItemWidth - 74f, ItemHeight),
-            Text = label,
-            FontFamily = NuvioThemeTokens.PrimaryFontFamily,
-            PixelSize = 21f,
-            TextColor = normalColor,
-            VerticalAlignment = VerticalAlignment.Center,
-            MultiLine = true,
-            Ellipsis = true
-        };
-        NuvioUiComponents.ApplyFontWeight(lbl, "medium");
-        btn.Add(lbl);
-
-        btn.FocusGained += (_, _) =>
-        {
-            var focusedColor = isDestructive ? NuvioThemeTokens.Error : NuvioThemeTokens.Primary;
-            icon.Color = focusedColor;
-            lbl.TextColor = focusedColor;
-            NuvioUiComponents.ApplyFontWeight(lbl, "semibold");
-        };
-        btn.FocusLost += (_, _) =>
-        {
-            icon.Color = normalColor;
-            lbl.TextColor = normalColor;
-            NuvioUiComponents.ApplyFontWeight(lbl, "medium");
-        };
-        btn.Activated += (_, _) => action();
+            label: label,
+            iconFile: iconFile,
+            onActivated: action,
+            isDestructive: isDestructive);
 
         _buttons.Add(btn);
         _buttonsHost.Add(btn);

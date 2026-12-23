@@ -48,15 +48,9 @@ public sealed class PersonDetailView : View
         _imageCache = imageCache;
         Size = new Size(NuvioThemeTokens.ViewportWidth, NuvioThemeTokens.ViewportHeight);
         Position = new Position(0, 0);
-        BackgroundColor = NuvioThemeTokens.SlateBackground;
+        // Mesmo fundo cinza-ardósia unificado do restante da TV
+        NuvioUiComponents.ApplyAppPageBackground(this);
         ClippingMode = ClippingModeType.ClipToBoundingBox;
-
-        // Subtle Nuvio TV slate gradient backdrop
-        Add(PlayerVisualHelper.CreateVerticalGradient(
-            0f, 0f, NuvioThemeTokens.ViewportWidth, NuvioThemeTokens.ViewportHeight,
-            (0.0f, NuvioThemeTokens.FromHex("#313644", 0.96f)),
-            (0.55f, NuvioThemeTokens.FromHex("#2B303D", 0.99f)),
-            (1.0f, NuvioThemeTokens.FromHex("#232733", 1.0f))));
 
         // 1. Centered Circular Portrait (matching Nuvio TV Actor screen)
         _avatarCircle = new View
@@ -176,27 +170,13 @@ public sealed class PersonDetailView : View
         };
         Add(_rowsList);
 
-        // 4. Full Biography Modal (Nuvio TV Liquid Glass card floating over page)
-        _bioModalOverlay = new View
-        {
-            Position = new Position(0, 0),
-            Size = new Size(NuvioThemeTokens.ViewportWidth, NuvioThemeTokens.ViewportHeight),
-            BackgroundColor = new Color(0f, 0f, 0f, 0.24f)
-        };
+        // 4. Full Biography Modal (Universal Frosted Glass matching NuvioSidebarOverlay)
+        _bioModalOverlay = NuvioUiComponents.CreateGlassScrim(0.20f);
 
-        _bioModalBox = new View
-        {
-            Position = new Position(460, 260),
-            Size = new Size(1000, 560),
-            BackgroundColor = NuvioThemeTokens.FromHex("#2C2E36", 0.82f),
-            CornerRadius = NuvioThemeTokens.UniformRadius(42f),
-            CornerRadiusPolicy = VisualTransformPolicyType.Absolute,
-            BorderlineWidth = 1.4f,
-            BorderlineColor = new Color(1f, 1f, 1f, 0.22f),
-            PivotPoint = Position.PivotPointCenter
-        };
-        UiAnimationHelper.TryApplyBackgroundBlur(_bioModalBox, 42f);
-        NuvioUiComponents.ApplyDepthShadow(_bioModalBox, blurRadius: 48f, opacity: 0.65f, offsetY: 20f, extents: 8f);
+        _bioModalBox = NuvioUiComponents.CreateFrostedGlassPanel(
+            460f, 260f, 1000f, 560f,
+            cornerRadius: NuvioUiComponents.GlassPanelCornerRadius,
+            pivotPoint: Position.PivotPointCenter);
         _bioModalOverlay.Add(_bioModalBox);
 
         _bioModalTitle = new TextLabel

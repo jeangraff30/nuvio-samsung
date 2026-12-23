@@ -37,14 +37,8 @@ public sealed class DiagnosticsView : View
         _proxy = proxy;
         Size = new Size(NuvioThemeTokens.ViewportWidth, NuvioThemeTokens.ViewportHeight);
         Position = new Position(0, 0);
-        BackgroundColor = NuvioThemeTokens.FromHex("#4B4D61");
+        NuvioUiComponents.ApplyAppPageBackground(this);
         ClippingMode = ClippingModeType.ClipToBoundingBox;
-
-        Add(PlayerVisualHelper.CreateVerticalGradient(
-            0f, 0f, NuvioThemeTokens.ViewportWidth, NuvioThemeTokens.ViewportHeight,
-            (0.0f, NuvioThemeTokens.FromHex("#54566B")),
-            (0.55f, NuvioThemeTokens.FromHex("#4A4C5F")),
-            (1.0f, NuvioThemeTokens.FromHex("#404254"))));
 
         _backButton = CreatePillButton(L.T("common.back"), 184f, 54f, () => BackRequested?.Invoke());
         _backButton.Position = new Position(86, 48);
@@ -136,7 +130,7 @@ public sealed class DiagnosticsView : View
         {
             Position = new Position(86, 336),
             Size = new Size(860, 684),
-            BackgroundColor = NuvioThemeTokens.FromHex("#737690", 0.42f),
+            BackgroundColor = NuvioUiComponents.SettingsPillNormalBg,
             CornerRadius = NuvioThemeTokens.UniformRadius(28f),
             CornerRadiusPolicy = VisualTransformPolicyType.Absolute
         };
@@ -171,7 +165,7 @@ public sealed class DiagnosticsView : View
         {
             Position = new Position(974, 336),
             Size = new Size(860, 684),
-            BackgroundColor = NuvioThemeTokens.FromHex("#737690", 0.42f),
+            BackgroundColor = NuvioUiComponents.SettingsPillNormalBg,
             CornerRadius = NuvioThemeTokens.UniformRadius(28f),
             CornerRadiusPolicy = VisualTransformPolicyType.Absolute
         };
@@ -234,8 +228,8 @@ public sealed class DiagnosticsView : View
     {
         var btn = new NuvioFocusableCard(
             width: width, height: height,
-            normalBackground: NuvioThemeTokens.FromHex("#737690", 0.56f),
-            focusedBackground: NuvioThemeTokens.FromHex("#F2F2F7"),
+            normalBackground: NuvioUiComponents.SettingsPillNormalBg,
+            focusedBackground: Color.White,
             focusRingColor: Color.Transparent,
             cornerRadius: height / 2f,
             focusedScale: 1.04f,
@@ -263,8 +257,8 @@ public sealed class DiagnosticsView : View
     {
         var card = new NuvioFocusableCard(
             width: 440f, height: 96f,
-            normalBackground: NuvioThemeTokens.FromHex("#737690", 0.56f),
-            focusedBackground: NuvioThemeTokens.FromHex("#F2F2F7"),
+            normalBackground: NuvioUiComponents.SettingsPillNormalBg,
+            focusedBackground: Color.White,
             focusRingColor: Color.Transparent,
             cornerRadius: 24f,
             focusedScale: 1.04f,

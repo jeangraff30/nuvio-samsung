@@ -31,27 +31,13 @@ public sealed class NuvioActionMenuOverlay : View
         Position = new Position(0, 0);
         BackgroundColor = Color.Transparent;
 
-        _scrim = new View
-        {
-            Size = new Size(NuvioThemeTokens.ViewportWidth, NuvioThemeTokens.ViewportHeight),
-            Position = new Position(0, 0),
-            BackgroundColor = new Color(0f, 0f, 0f, 0.14f)
-        };
+        _scrim = NuvioUiComponents.CreateGlassScrim(0.14f);
         Add(_scrim);
 
-        _card = new View
-        {
-            Position = new Position(640, 260),
-            Size = new Size(404, 380),
-            BackgroundColor = NuvioThemeTokens.FromHex("#23262F", 0.84f),
-            CornerRadius = NuvioThemeTokens.UniformRadius(36f),
-            CornerRadiusPolicy = VisualTransformPolicyType.Absolute,
-            BorderlineWidth = 1.3f,
-            BorderlineColor = new Color(1f, 1f, 1f, 0.22f),
-            PivotPoint = Position.PivotPointTopLeft
-        };
-        UiAnimationHelper.TryApplyBackgroundBlur(_card, 40f);
-        NuvioUiComponents.ApplyDepthShadow(_card, blurRadius: 42f, opacity: 0.68f, offsetY: 16f, extents: 8f);
+        _card = NuvioUiComponents.CreateFrostedGlassPanel(
+            640f, 260f, 404f, 380f,
+            cornerRadius: NuvioUiComponents.GlassPanelCornerRadius,
+            pivotPoint: Position.PivotPointTopLeft);
         Add(_card);
 
         _eyebrowLabel = new TextLabel { Size = new Size(0, 0) };
@@ -124,56 +110,19 @@ public sealed class NuvioActionMenuOverlay : View
             bool isTop = i == 0;
             bool isBottom = i == actions.Count - 1;
 
-            var btn = new NuvioFocusableCard(
+            var btn = NuvioUiComponents.CreateGlassMenuItem(
+                x: 0f,
+                y: rowY,
                 width: itemW,
                 height: itemH,
-                normalBackground: Color.Transparent,
-                focusedBackground: Color.White,
-                focusRingColor: Color.Transparent,
-                cornerRadius: itemH / 2f,
-                focusedScale: 1.03f,
-                borderless: true)
-            {
-                Position = new Position(0, rowY)
-            };
-
-            var normalTint = act.IsDestructive ? NuvioThemeTokens.Error : Color.White;
-            var iconImg = NuvioUiComponents.CreateMonochromeIcon(act.IconFile, 18f, (itemH - 24f) / 2f, 24f, normalTint);
-            btn.Add(iconImg);
-
-            var lbl = new TextLabel
-            {
-                Position = new Position(56, 0),
-                Size = new Size(itemW - 74f, itemH),
-                Text = act.Label,
-                FontFamily = NuvioThemeTokens.PrimaryFontFamily,
-                PixelSize = 21f,
-                TextColor = normalTint,
-                VerticalAlignment = VerticalAlignment.Center,
-                MultiLine = true,
-                Ellipsis = true
-            };
-            NuvioUiComponents.ApplyFontWeight(lbl, "medium");
-            btn.Add(lbl);
-
-            btn.FocusGained += (_, _) =>
-            {
-                var fc = act.IsDestructive ? NuvioThemeTokens.Error : NuvioThemeTokens.Primary;
-                iconImg.Color = fc;
-                lbl.TextColor = fc;
-                NuvioUiComponents.ApplyFontWeight(lbl, "semibold");
-            };
-            btn.FocusLost += (_, _) =>
-            {
-                iconImg.Color = normalTint;
-                lbl.TextColor = normalTint;
-                NuvioUiComponents.ApplyFontWeight(lbl, "medium");
-            };
-            btn.Activated += (_, _) =>
-            {
-                Close(notifyCaller: true);
-                act.OnSelected();
-            };
+                label: act.Label,
+                iconFile: act.IconFile,
+                onActivated: () =>
+                {
+                    Close(notifyCaller: true);
+                    act.OnSelected();
+                },
+                isDestructive: act.IsDestructive);
             btn.KeyEvent += (_, e) =>
             {
                 if (e.Key.State != Key.StateType.Down) return false;

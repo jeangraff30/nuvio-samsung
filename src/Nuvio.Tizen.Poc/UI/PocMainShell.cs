@@ -251,12 +251,12 @@ public sealed partial class PocMainShell : IDisposable
         var resDir = global::Tizen.Applications.Application.Current.DirectoryInfo.Resource;
 
         _window.SetTransparency(false);
-        _window.BackgroundColor = NuvioThemeTokens.Background;
+        _window.BackgroundColor = NuvioThemeTokens.SlateBackground;
         _root = new View
         {
             Size = new Size(NuvioThemeTokens.ViewportWidth, NuvioThemeTokens.ViewportHeight),
             Position = new Position(0, 0),
-            BackgroundColor = NuvioThemeTokens.Background
+            BackgroundColor = NuvioThemeTokens.SlateBackground
         };
         _window.GetDefaultLayer().Add(_root);
 
@@ -264,7 +264,7 @@ public sealed partial class PocMainShell : IDisposable
         {
             Size = new Size(NuvioThemeTokens.ViewportWidth, NuvioThemeTokens.ViewportHeight),
             Position = new Position(0, 0),
-            BackgroundColor = NuvioThemeTokens.Background
+            BackgroundColor = NuvioThemeTokens.SlateBackground
         };
         _root.Add(_dashboardContainer);
 
@@ -528,6 +528,7 @@ public sealed partial class PocMainShell : IDisposable
         _nuvioSidebar.CloseRequested += () =>
         {
             _homeView.SetAutoRotatePaused(false);
+            UpdateTopBarVisibilityForScreen(animateIn: true);
             if (!_player.IsInPlaybackMode && !_splashOverlay.Visibility && !_posterOptions.Visibility)
             {
                 var target = ResolveRestorableFocus(_focusBeforeSidebar)

@@ -68,7 +68,7 @@ public sealed class DiscoverView : View
         _imageCache = imageCache;
         Size = new Size(NuvioThemeTokens.ViewportWidth, 1004f);
         Position = new Position(0, 0);
-        BackgroundColor = NuvioThemeTokens.Background;
+        NuvioUiComponents.ApplyAppPageBackground(this);
 
         var typeRow = new View
         {

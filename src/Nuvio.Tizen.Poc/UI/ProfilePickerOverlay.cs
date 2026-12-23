@@ -36,14 +36,7 @@ public sealed class ProfilePickerOverlay : View
         _imageCache = imageCache;
         Size = new Size(NuvioThemeTokens.ViewportWidth, NuvioThemeTokens.ViewportHeight);
         Position = new Position(0, 0);
-        BackgroundColor = NuvioThemeTokens.FromHex("#4B4D60");
-
-        // Matte tvOS slate-lavender vertical gradient matching reference photo
-        Add(PlayerVisualHelper.CreateVerticalGradient(
-            0f, 0f, NuvioThemeTokens.ViewportWidth, NuvioThemeTokens.ViewportHeight,
-            (0.0f, NuvioThemeTokens.FromHex("#54566B", 0.98f)),
-            (0.55f, NuvioThemeTokens.FromHex("#4A4C5F", 0.98f)),
-            (1.0f, NuvioThemeTokens.FromHex("#404254", 0.98f))));
+        NuvioUiComponents.ApplyAppPageBackground(this);
 
         var titleLbl = new TextLabel
         {

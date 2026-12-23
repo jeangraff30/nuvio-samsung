@@ -553,18 +553,11 @@ public sealed class PlayerOverlayView : View
         _pillsRow.Add(_episodesPillBtn);
         _hudContainer.Add(_pillsRow);
 
-        // 5C. Expandable Lower Frosted Tray Card (Photo 5 — exact same Liquid Glass frost as Home Sidebar)
-        _trayCard = new View
-        {
-            Position = new Position(76, 738),
-            Size = new Size(1768, 286),
-            BackgroundColor = NuvioThemeTokens.FromHex("#1C1C1E", 0.78f),
-            CornerRadius = NuvioThemeTokens.UniformRadius(36f),
-            CornerRadiusPolicy = VisualTransformPolicyType.Absolute,
-            BorderlineWidth = 0f
-        };
-        UiAnimationHelper.TryApplyBackgroundBlur(_trayCard, 38f);
-        NuvioUiComponents.ApplyDepthShadow(_trayCard, blurRadius: 34f, opacity: 0.62f, offsetY: 16f, extents: 6f);
+        // 5C. Expandable Lower Frosted Tray Card (Universal Liquid Glass matching Home Sidebar)
+        _trayCard = NuvioUiComponents.CreateFrostedGlassPanel(
+            76f, 738f, 1768f, 286f,
+            cornerRadius: NuvioUiComponents.GlassPanelCornerRadius,
+            pivotPoint: Position.PivotPointCenter);
         _trayContentHost = new View
         {
             Position = new Position(0, 0),

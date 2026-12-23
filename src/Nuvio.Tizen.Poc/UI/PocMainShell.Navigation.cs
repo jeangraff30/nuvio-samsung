@@ -426,7 +426,7 @@ public sealed partial class PocMainShell
         }
 
         // Re-sync top pill visibility AFTER _homeView filter/state is finalized
-        UpdateTopBarVisibilityForScreen();
+        UpdateTopBarVisibilityForScreen(animateIn: !_nuvioTopPillContainer.Visibility);
         SyncTopNavDownExit();
 
         if (moveFocusToContent &&
@@ -520,12 +520,31 @@ public sealed partial class PocMainShell
         StopInlineHeroTrailer();
         _focusBeforeSidebar = FocusManager.Instance.GetCurrentFocusView();
         _homeView.SetAutoRotatePaused(true);
-        _nuvioSidebar.Open(_activeScreen.ToString());
+
+        bool fromTopPill = _nuvioTopPillContainer.Visibility && _nuvioTopPillContainer.Opacity > 0.1f;
+        if (fromTopPill)
+        {
+            // Esconde o botão do topo enquanto o menu cresce a partir dele
+            _nuvioTopPillContainer.Opacity = 0f;
+            _nuvioTopPillContainer.Hide();
+            _nuvioSidebar.Open(
+                _activeScreen.ToString(),
+                fromTopPill: true,
+                originX: _nuvioTopPillContainer.PositionX + _nuvioTopPill.PositionX,
+                originY: _nuvioTopPillContainer.PositionY + _nuvioTopPill.PositionY,
+                originWidth: _nuvioTopPill.SizeWidth,
+                originHeight: _nuvioTopPill.SizeHeight);
+        }
+        else
+        {
+            _nuvioSidebar.Open(_activeScreen.ToString(), fromTopPill: false);
+        }
     }
 
     private void OnHomeHeroCollapsedChanged(bool collapsed)
     {
         if (_activeScreen is not (ActiveScreen.Home or ActiveScreen.Series or ActiveScreen.Movies)) return;
+        if (_nuvioSidebar.IsOpen) return;
         if (collapsed)
         {
             UiAnimationHelper.FadeOutAndHide(_nuvioTopPillContainer, 150);
@@ -579,15 +598,23 @@ public sealed partial class PocMainShell
         }
     }
 
-    private void UpdateTopBarVisibilityForScreen()
+    private void UpdateTopBarVisibilityForScreen(bool animateIn = false)
     {
         bool isHomeLike = _activeScreen is ActiveScreen.Home or ActiveScreen.Series or ActiveScreen.Movies;
-        bool showTop = _activeScreen is not (ActiveScreen.Detail or ActiveScreen.PersonDetail or ActiveScreen.SeeAll or ActiveScreen.Diagnostics)
+        bool showTop = !_nuvioSidebar.IsOpen
+                       && _activeScreen is not (ActiveScreen.Detail or ActiveScreen.PersonDetail or ActiveScreen.SeeAll or ActiveScreen.Diagnostics)
                        && !(isHomeLike && _homeView.IsHeroCollapsed);
         if (showTop)
         {
-            _nuvioTopPillContainer.Opacity = 1f;
-            _nuvioTopPillContainer.Show();
+            if (animateIn)
+            {
+                UiAnimationHelper.FadeIn(_nuvioTopPillContainer, 150);
+            }
+            else
+            {
+                _nuvioTopPillContainer.Opacity = 1f;
+                _nuvioTopPillContainer.Show();
+            }
         }
         else
         {

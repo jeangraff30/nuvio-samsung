@@ -62,14 +62,9 @@ public sealed class SettingsView : View
     {
         Size = new Size(NuvioThemeTokens.ViewportWidth, NuvioThemeTokens.ViewportHeight);
         Position = new Position(0, 0);
-        BackgroundColor = NuvioThemeTokens.FromHex("#4B4D61");
-
-        // Matte tvOS slate-lavender vertical gradient (exact match to Nuvio TV Ajustes photo)
-        Add(PlayerVisualHelper.CreateVerticalGradient(
-            0f, 0f, NuvioThemeTokens.ViewportWidth, NuvioThemeTokens.ViewportHeight,
-            (0.0f, NuvioThemeTokens.FromHex("#54566B")),
-            (0.55f, NuvioThemeTokens.FromHex("#4A4C5F")),
-            (1.0f, NuvioThemeTokens.FromHex("#404254"))));
+        // Mesmo fundo cinza-ardósia unificado do restante da TV (zero faixa cinza embaixo)
+        NuvioUiComponents.ApplyAppPageBackground(this);
+        ClippingMode = ClippingModeType.ClipToBoundingBox;
 
         // ── Main 2-column Settings View ──
         _mainContainer = new View
@@ -82,20 +77,20 @@ public sealed class SettingsView : View
 
         _leftIcon = new ImageView
         {
-            Position = new Position(210, 264),
-            Size = new Size(360, 360),
+            Position = new Position(195, 250),
+            Size = new Size(400, 400),
             FittingMode = FittingModeType.ShrinkToFit
         };
         _mainContainer.Add(_leftIcon);
 
         _statusToast = new TextLabel
         {
-            Position = new Position(110, 668),
+            Position = new Position(115, 686),
             Size = new Size(560, 44),
             Text = string.Empty,
             FontFamily = NuvioThemeTokens.PrimaryFontFamily,
-            PixelSize = 20f,
-            TextColor = new Color(1f, 1f, 1f, 0.76f),
+            PixelSize = 21f,
+            TextColor = new Color(1f, 1f, 1f, 0.78f),
             HorizontalAlignment = HorizontalAlignment.Center,
             VerticalAlignment = VerticalAlignment.Center,
             Ellipsis = true
@@ -103,14 +98,16 @@ public sealed class SettingsView : View
         NuvioUiComponents.ApplyFontWeight(_statusToast, "bold");
         _mainContainer.Add(_statusToast);
 
-        // Largura generosa (940px) com pílulas de 820px centralizadas (48px de folga lateral) para nunca cortar escala/sombra!
-        _list = new NuvioVerticalList(940f, 940f, gap: 4f)
+        // Lista estendida até a borda inferior (Y=84..1080) sem faixa cinza embaixo; espaçamento compacto como na foto
+        _list = new NuvioVerticalList(940f, 996f, gap: 4f)
         {
-            Position = new Position(828, 92)
+            Position = new Position(836, 84),
+            DefaultTopPadding = 14f,
+            FirstRowTopPadding = 0f
         };
         _mainContainer.Add(_list);
 
-        // ── Sub-Picker Screen (exact Nuvio TV "Idioma" photo, 1920x1080) ──
+        // ── Sub-Picker Screen (Seleção de Idioma / Opções) ──
         _subPickerContainer = new View
         {
             Position = new Position(0, 0),
@@ -120,29 +117,31 @@ public sealed class SettingsView : View
 
         _subPickerTitle = new TextLabel
         {
-            Position = new Position(120, 74),
-            Size = new Size(1680, 56),
+            Position = new Position(120, 68),
+            Size = new Size(1680, 58),
             Text = string.Empty,
             FontFamily = NuvioThemeTokens.PrimaryFontFamily,
-            PixelSize = 44f,
+            PixelSize = 46f,
             TextColor = Color.White,
             HorizontalAlignment = HorizontalAlignment.Center,
             VerticalAlignment = VerticalAlignment.Center
         };
-        NuvioUiComponents.ApplyFontWeight(_subPickerTitle, "bold");
+        NuvioUiComponents.ApplyFontWeight(_subPickerTitle, "extraBold");
         _subPickerContainer.Add(_subPickerTitle);
 
         _subPickerIcon = new ImageView
         {
-            Position = new Position(210, 294),
-            Size = new Size(360, 360),
+            Position = new Position(195, 280),
+            Size = new Size(400, 400),
             FittingMode = FittingModeType.ShrinkToFit
         };
         _subPickerContainer.Add(_subPickerIcon);
 
-        _subPickerList = new NuvioVerticalList(940f, 820f, gap: 6f)
+        _subPickerList = new NuvioVerticalList(940f, 920f, gap: 4f)
         {
-            Position = new Position(828, 176)
+            Position = new Position(836, 160),
+            DefaultTopPadding = 14f,
+            FirstRowTopPadding = 0f
         };
         _subPickerContainer.Add(_subPickerList);
 
@@ -563,41 +562,41 @@ public sealed class SettingsView : View
 
             var holder = new View
             {
-                Size = new Size(940, 114),
+                Size = new Size(940, 86),
                 BackgroundColor = Color.Transparent
             };
             var card = new NuvioFocusableCard(
-                width: 820f, height: 92f,
-                normalBackground: NuvioThemeTokens.FromHex("#737690", 0.56f),
-                focusedBackground: NuvioThemeTokens.FromHex("#F2F2F7"),
+                width: 800f, height: 78f,
+                normalBackground: NuvioUiComponents.SettingsPillNormalBg,
+                focusedBackground: Color.White,
                 focusRingColor: Color.Transparent,
-                cornerRadius: 22f, focusedScale: 1.04f, borderless: true, enableDepthShadow: false)
+                cornerRadius: 20f, focusedScale: 1.035f, borderless: true, enableDepthShadow: false)
             {
-                Position = new Position(48, 11)
+                Position = new Position(48, 4)
             };
             holder.Add(card);
 
             var titleLbl = new TextLabel
             {
-                Position = new Position(28, 16),
-                Size = new Size(680, 32),
+                Position = new Position(28, 11),
+                Size = new Size(668, 34),
                 Text = choice.Title,
                 FontFamily = NuvioThemeTokens.PrimaryFontFamily,
-                PixelSize = 24f,
+                PixelSize = 27f,
                 TextColor = Color.White,
                 VerticalAlignment = VerticalAlignment.Center
             };
-            NuvioUiComponents.ApplyFontWeight(titleLbl, "bold");
+            NuvioUiComponents.ApplyFontWeight(titleLbl, "extraBold");
             card.Add(titleLbl);
 
             var subLbl = new TextLabel
             {
-                Position = new Position(28, 50),
-                Size = new Size(680, 26),
+                Position = new Position(28, 44),
+                Size = new Size(668, 26),
                 Text = choice.Subtitle,
                 FontFamily = NuvioThemeTokens.PrimaryFontFamily,
-                PixelSize = 18f,
-                TextColor = new Color(1f, 1f, 1f, 0.72f),
+                PixelSize = 19f,
+                TextColor = new Color(1f, 1f, 1f, 0.78f),
                 VerticalAlignment = VerticalAlignment.Center
             };
             NuvioUiComponents.ApplyFontWeight(subLbl, "bold");
@@ -608,30 +607,30 @@ public sealed class SettingsView : View
             {
                 checkLbl = new TextLabel
                 {
-                    Position = new Position(744, 0),
-                    Size = new Size(52, 92),
+                    Position = new Position(728, 0),
+                    Size = new Size(52, 78),
                     Text = "✓",
                     FontFamily = NuvioThemeTokens.PrimaryFontFamily,
-                    PixelSize = 28f,
+                    PixelSize = 30f,
                     TextColor = Color.White,
                     HorizontalAlignment = HorizontalAlignment.Center,
                     VerticalAlignment = VerticalAlignment.Center
                 };
-                NuvioUiComponents.ApplyFontWeight(checkLbl, "bold");
+                NuvioUiComponents.ApplyFontWeight(checkLbl, "extraBold");
                 card.Add(checkLbl);
             }
 
             card.FocusGained += (_, _) =>
             {
                 holder.RaiseToTop();
-                titleLbl.TextColor = NuvioThemeTokens.FromHex("#1C1C1E");
+                titleLbl.TextColor = NuvioThemeTokens.FromHex("#111113");
                 subLbl.TextColor = NuvioThemeTokens.FromHex("#48484A");
-                if (checkLbl is not null) checkLbl.TextColor = NuvioThemeTokens.FromHex("#1C1C1E");
+                if (checkLbl is not null) checkLbl.TextColor = NuvioThemeTokens.FromHex("#111113");
             };
             card.FocusLost += (_, _) =>
             {
                 titleLbl.TextColor = Color.White;
-                subLbl.TextColor = new Color(1f, 1f, 1f, 0.72f);
+                subLbl.TextColor = new Color(1f, 1f, 1f, 0.78f);
                 if (checkLbl is not null) checkLbl.TextColor = Color.White;
             };
 
@@ -646,7 +645,7 @@ public sealed class SettingsView : View
             };
 
             _subPickerCards.Add(card);
-            _subPickerList.AddEntry(holder, 114f, card);
+            _subPickerList.AddEntry(holder, 86f, card);
         }
 
         for (int i = 0; i < _subPickerCards.Count; i++)
@@ -696,40 +695,40 @@ public sealed class SettingsView : View
             for (int i = 0; i < entries.Count; i++)
             {
                 var entry = entries[i];
-                var holder = new View { Size = new Size(940, 114), BackgroundColor = Color.Transparent };
+                var holder = new View { Size = new Size(940, 86), BackgroundColor = Color.Transparent };
                 var card = new NuvioFocusableCard(
-                    width: 820f, height: 92f,
-                    normalBackground: NuvioThemeTokens.FromHex("#737690", 0.56f),
-                    focusedBackground: NuvioThemeTokens.FromHex("#F2F2F7"),
+                    width: 800f, height: 78f,
+                    normalBackground: NuvioUiComponents.SettingsPillNormalBg,
+                    focusedBackground: Color.White,
                     focusRingColor: Color.Transparent,
-                    cornerRadius: 22f, focusedScale: 1.04f, borderless: true, enableDepthShadow: false)
+                    cornerRadius: 20f, focusedScale: 1.035f, borderless: true, enableDepthShadow: false)
                 {
-                    Position = new Position(48, 11)
+                    Position = new Position(48, 4)
                 };
                 holder.Add(card);
 
                 var titleLbl = new TextLabel
                 {
-                    Position = new Position(28, 16),
-                    Size = new Size(680, 32),
+                    Position = new Position(28, 11),
+                    Size = new Size(668, 34),
                     Text = entry.Title,
                     FontFamily = NuvioThemeTokens.PrimaryFontFamily,
-                    PixelSize = 24f,
+                    PixelSize = 27f,
                     TextColor = Color.White,
                     VerticalAlignment = VerticalAlignment.Center,
                     Ellipsis = true
                 };
-                NuvioUiComponents.ApplyFontWeight(titleLbl, "bold");
+                NuvioUiComponents.ApplyFontWeight(titleLbl, "extraBold");
                 card.Add(titleLbl);
 
                 var subLbl = new TextLabel
                 {
-                    Position = new Position(28, 50),
-                    Size = new Size(680, 26),
+                    Position = new Position(28, 44),
+                    Size = new Size(668, 26),
                     Text = entry.Subtitle,
                     FontFamily = NuvioThemeTokens.PrimaryFontFamily,
-                    PixelSize = 18f,
-                    TextColor = new Color(1f, 1f, 1f, 0.72f),
+                    PixelSize = 19f,
+                    TextColor = new Color(1f, 1f, 1f, 0.78f),
                     VerticalAlignment = VerticalAlignment.Center,
                     Ellipsis = true
                 };
@@ -741,30 +740,30 @@ public sealed class SettingsView : View
                 {
                     checkLbl = new TextLabel
                     {
-                        Position = new Position(744, 0),
-                        Size = new Size(52, 92),
+                        Position = new Position(728, 0),
+                        Size = new Size(52, 78),
                         Text = "✓",
                         FontFamily = NuvioThemeTokens.PrimaryFontFamily,
-                        PixelSize = 28f,
+                        PixelSize = 30f,
                         TextColor = Color.White,
                         HorizontalAlignment = HorizontalAlignment.Center,
                         VerticalAlignment = VerticalAlignment.Center
                     };
-                    NuvioUiComponents.ApplyFontWeight(checkLbl, "bold");
+                    NuvioUiComponents.ApplyFontWeight(checkLbl, "extraBold");
                     card.Add(checkLbl);
                 }
 
                 card.FocusGained += (_, _) =>
                 {
                     holder.RaiseToTop();
-                    titleLbl.TextColor = NuvioThemeTokens.FromHex("#1C1C1E");
+                    titleLbl.TextColor = NuvioThemeTokens.FromHex("#111113");
                     subLbl.TextColor = NuvioThemeTokens.FromHex("#48484A");
-                    if (checkLbl is not null) checkLbl.TextColor = NuvioThemeTokens.FromHex("#1C1C1E");
+                    if (checkLbl is not null) checkLbl.TextColor = NuvioThemeTokens.FromHex("#111113");
                 };
                 card.FocusLost += (_, _) =>
                 {
                     titleLbl.TextColor = Color.White;
-                    subLbl.TextColor = new Color(1f, 1f, 1f, 0.72f);
+                    subLbl.TextColor = new Color(1f, 1f, 1f, 0.78f);
                     if (checkLbl is not null) checkLbl.TextColor = Color.White;
                 };
 
@@ -794,7 +793,7 @@ public sealed class SettingsView : View
                 };
 
                 _subPickerCards.Add(card);
-                _subPickerList.AddEntry(holder, 114f, card);
+                _subPickerList.AddEntry(holder, 86f, card);
             }
 
             for (int i = 0; i < _subPickerCards.Count; i++)
@@ -836,64 +835,64 @@ public sealed class SettingsView : View
     {
         var lbl = new TextLabel
         {
-            Position = new Position(72, 16),
-            Size = new Size(800, 30),
+            Position = new Position(76, 14),
+            Size = new Size(760, 26),
             Text = text,
             FontFamily = NuvioThemeTokens.PrimaryFontFamily,
-            PixelSize = 18f,
-            TextColor = new Color(1f, 1f, 1f, 0.72f),
+            PixelSize = 19f,
+            TextColor = new Color(1f, 1f, 1f, 0.76f),
             VerticalAlignment = VerticalAlignment.Bottom
         };
-        NuvioUiComponents.ApplyFontWeight(lbl, "bold");
+        NuvioUiComponents.ApplyFontWeight(lbl, "extraBold");
         var host = new View
         {
-            Size = new Size(940, 48),
+            Size = new Size(940, 42),
             BackgroundColor = Color.Transparent
         };
         host.Add(lbl);
-        _list.AddEntry(host, 48f);
+        _list.AddEntry(host, 42f);
     }
 
     private void AddPillRow(string title, string value, string iconKey, bool showChevron, Action onActivated)
     {
         var holder = new View
         {
-            Size = new Size(940, 84),
+            Size = new Size(940, 66),
             BackgroundColor = Color.Transparent
         };
         var card = new NuvioFocusableCard(
-            width: 820f, height: 64f,
-            normalBackground: NuvioThemeTokens.FromHex("#737690", 0.56f),
-            focusedBackground: NuvioThemeTokens.FromHex("#F2F2F7"),
+            width: 800f, height: 58f,
+            normalBackground: NuvioUiComponents.SettingsPillNormalBg,
+            focusedBackground: Color.White,
             focusRingColor: Color.Transparent,
-            cornerRadius: 32f, focusedScale: 1.04f, borderless: true, enableDepthShadow: false)
+            cornerRadius: 29f, focusedScale: 1.035f, borderless: true, enableDepthShadow: false)
         {
-            Position = new Position(48, 10)
+            Position = new Position(48, 4)
         };
         holder.Add(card);
 
         var titleLbl = new TextLabel
         {
             Position = new Position(28, 0),
-            Size = new Size(468, 64),
+            Size = new Size(446, 58),
             Text = title,
             FontFamily = NuvioThemeTokens.PrimaryFontFamily,
-            PixelSize = 22f,
+            PixelSize = 25f,
             TextColor = Color.White,
             VerticalAlignment = VerticalAlignment.Center,
             Ellipsis = true
         };
-        NuvioUiComponents.ApplyFontWeight(titleLbl, "bold");
+        NuvioUiComponents.ApplyFontWeight(titleLbl, "extraBold");
         card.Add(titleLbl);
 
         var valLbl = new TextLabel
         {
-            Position = new Position(500, 0),
-            Size = new Size(showChevron ? 260 : 292, 64),
+            Position = new Position(478, 0),
+            Size = new Size(showChevron ? 264 : 294, 58),
             Text = value,
             FontFamily = NuvioThemeTokens.PrimaryFontFamily,
-            PixelSize = 21f,
-            TextColor = new Color(1f, 1f, 1f, 0.78f),
+            PixelSize = 23f,
+            TextColor = new Color(1f, 1f, 1f, 0.84f),
             HorizontalAlignment = HorizontalAlignment.End,
             VerticalAlignment = VerticalAlignment.Center,
             Ellipsis = true
@@ -906,16 +905,16 @@ public sealed class SettingsView : View
         {
             chevLbl = new TextLabel
             {
-                Position = new Position(768, 0),
-                Size = new Size(34, 64),
+                Position = new Position(748, 0),
+                Size = new Size(36, 58),
                 Text = "›",
                 FontFamily = NuvioThemeTokens.PrimaryFontFamily,
-                PixelSize = 28f,
-                TextColor = new Color(1f, 1f, 1f, 0.75f),
+                PixelSize = 30f,
+                TextColor = new Color(1f, 1f, 1f, 0.80f),
                 HorizontalAlignment = HorizontalAlignment.Center,
                 VerticalAlignment = VerticalAlignment.Center
             };
-            NuvioUiComponents.ApplyFontWeight(chevLbl, "bold");
+            NuvioUiComponents.ApplyFontWeight(chevLbl, "extraBold");
             card.Add(chevLbl);
         }
 
@@ -928,15 +927,15 @@ public sealed class SettingsView : View
             _focusedRowKey = rowKey;
             holder.RaiseToTop();
             SetLeftIcon(iconKey);
-            titleLbl.TextColor = NuvioThemeTokens.FromHex("#1C1C1E");
-            valLbl.TextColor = NuvioThemeTokens.FromHex("#48484A");
-            if (chevLbl is not null) chevLbl.TextColor = NuvioThemeTokens.FromHex("#48484A");
+            titleLbl.TextColor = NuvioThemeTokens.FromHex("#111113");
+            valLbl.TextColor = NuvioThemeTokens.FromHex("#55555B");
+            if (chevLbl is not null) chevLbl.TextColor = NuvioThemeTokens.FromHex("#55555B");
         };
         card.FocusLost += (_, _) =>
         {
             titleLbl.TextColor = Color.White;
-            valLbl.TextColor = new Color(1f, 1f, 1f, 0.78f);
-            if (chevLbl is not null) chevLbl.TextColor = new Color(1f, 1f, 1f, 0.75f);
+            valLbl.TextColor = new Color(1f, 1f, 1f, 0.84f);
+            if (chevLbl is not null) chevLbl.TextColor = new Color(1f, 1f, 1f, 0.80f);
         };
         card.Activated += (_, _) =>
         {
@@ -947,7 +946,7 @@ public sealed class SettingsView : View
         _cards.Add(card);
         _cardKeys.Add(rowKey);
         _cardListEntryIndices.Add(listEntryIdx);
-        _list.AddEntry(holder, 84f, card);
+        _list.AddEntry(holder, 66f, card);
     }
 
     private void SetLeftIcon(string key)
@@ -961,36 +960,36 @@ public sealed class SettingsView : View
 
     private static string EnsureOutlineIconSvg(string key)
     {
-        var path = System.IO.Path.Combine(System.IO.Path.GetTempPath(), $"nuvio_tvos_settings_{key}.svg");
+        var path = System.IO.Path.Combine(System.IO.Path.GetTempPath(), $"nuvio_tvos_settings_v2_{key}.svg");
         if (System.IO.File.Exists(path)) return path;
 
         string body = key switch
         {
             "user" =>
-                "<circle cx='120' cy='84' r='38' fill='none' stroke='#B8BCD8' stroke-width='9'/>" +
-                "<path d='M48 196 C48 152 80 132 120 132 C160 132 192 152 192 196' fill='none' stroke='#B8BCD8' stroke-width='9' stroke-linecap='round'/>" +
-                "<circle cx='120' cy='120' r='104' fill='none' stroke='#B8BCD8' stroke-width='9'/>",
+                "<circle cx='120' cy='84' r='38' fill='none' stroke='#B4B9CB' stroke-width='10'/>" +
+                "<path d='M48 196 C48 152 80 132 120 132 C160 132 192 152 192 196' fill='none' stroke='#B4B9CB' stroke-width='10' stroke-linecap='round'/>" +
+                "<circle cx='120' cy='120' r='104' fill='none' stroke='#B4B9CB' stroke-width='10'/>",
             "sliders" =>
-                "<line x1='36' y1='72' x2='204' y2='72' stroke='#B8BCD8' stroke-width='9' stroke-linecap='round'/>" +
-                "<circle cx='92' cy='72' r='18' fill='#4A4C5F' stroke='#B8BCD8' stroke-width='9'/>" +
-                "<line x1='36' y1='120' x2='204' y2='120' stroke='#B8BCD8' stroke-width='9' stroke-linecap='round'/>" +
-                "<circle cx='156' cy='120' r='18' fill='#4A4C5F' stroke='#B8BCD8' stroke-width='9'/>" +
-                "<line x1='36' y1='168' x2='204' y2='168' stroke='#B8BCD8' stroke-width='9' stroke-linecap='round'/>" +
-                "<circle cx='108' cy='168' r='18' fill='#4A4C5F' stroke='#B8BCD8' stroke-width='9'/>",
+                "<line x1='36' y1='72' x2='204' y2='72' stroke='#B4B9CB' stroke-width='10' stroke-linecap='round'/>" +
+                "<circle cx='92' cy='72' r='18' fill='#2B303D' stroke='#B4B9CB' stroke-width='10'/>" +
+                "<line x1='36' y1='120' x2='204' y2='120' stroke='#B4B9CB' stroke-width='10' stroke-linecap='round'/>" +
+                "<circle cx='156' cy='120' r='18' fill='#2B303D' stroke='#B4B9CB' stroke-width='10'/>" +
+                "<line x1='36' y1='168' x2='204' y2='168' stroke='#B4B9CB' stroke-width='10' stroke-linecap='round'/>" +
+                "<circle cx='108' cy='168' r='18' fill='#2B303D' stroke='#B4B9CB' stroke-width='10'/>",
             "puzzle" =>
-                "<rect x='40' y='40' width='68' height='68' rx='16' fill='none' stroke='#B8BCD8' stroke-width='9'/>" +
-                "<rect x='132' y='40' width='68' height='68' rx='16' fill='none' stroke='#B8BCD8' stroke-width='9'/>" +
-                "<rect x='40' y='132' width='68' height='68' rx='16' fill='none' stroke='#B8BCD8' stroke-width='9'/>" +
-                "<rect x='132' y='132' width='68' height='68' rx='16' fill='none' stroke='#B8BCD8' stroke-width='9'/>",
+                "<rect x='40' y='40' width='68' height='68' rx='16' fill='none' stroke='#B4B9CB' stroke-width='10'/>" +
+                "<rect x='132' y='40' width='68' height='68' rx='16' fill='none' stroke='#B4B9CB' stroke-width='10'/>" +
+                "<rect x='40' y='132' width='68' height='68' rx='16' fill='none' stroke='#B4B9CB' stroke-width='10'/>" +
+                "<rect x='132' y='132' width='68' height='68' rx='16' fill='none' stroke='#B4B9CB' stroke-width='10'/>",
             "gear" =>
-                "<circle cx='120' cy='120' r='36' fill='none' stroke='#B8BCD8' stroke-width='9'/>" +
-                "<circle cx='120' cy='120' r='78' fill='none' stroke='#B8BCD8' stroke-width='9' stroke-dasharray='26 16'/>",
-            _ => // Nuvio TV Globe outline (exact match to Photos 5 & 6)
-                "<circle cx='120' cy='120' r='98' fill='none' stroke='#B8BCD8' stroke-width='9'/>" +
-                "<ellipse cx='120' cy='120' rx='46' ry='98' fill='none' stroke='#B8BCD8' stroke-width='9'/>" +
-                "<line x1='22' y1='120' x2='218' y2='120' stroke='#B8BCD8' stroke-width='9'/>" +
-                "<path d='M36 74 Q120 98 204 74' fill='none' stroke='#B8BCD8' stroke-width='9'/>" +
-                "<path d='M36 166 Q120 142 204 166' fill='none' stroke='#B8BCD8' stroke-width='9'/>"
+                "<circle cx='120' cy='120' r='36' fill='none' stroke='#B4B9CB' stroke-width='10'/>" +
+                "<circle cx='120' cy='120' r='78' fill='none' stroke='#B4B9CB' stroke-width='10' stroke-dasharray='26 16'/>",
+            _ => // Nuvio TV Globe outline matching reference photo
+                "<circle cx='120' cy='120' r='98' fill='none' stroke='#B4B9CB' stroke-width='10'/>" +
+                "<ellipse cx='120' cy='120' rx='46' ry='98' fill='none' stroke='#B4B9CB' stroke-width='10'/>" +
+                "<line x1='22' y1='120' x2='218' y2='120' stroke='#B4B9CB' stroke-width='10'/>" +
+                "<path d='M36 74 Q120 98 204 74' fill='none' stroke='#B4B9CB' stroke-width='10'/>" +
+                "<path d='M36 166 Q120 142 204 166' fill='none' stroke='#B4B9CB' stroke-width='10'/>"
         };
 
         string svg = $"<svg xmlns='http://www.w3.org/2000/svg' width='240' height='240' viewBox='0 0 240 240'>{body}</svg>";

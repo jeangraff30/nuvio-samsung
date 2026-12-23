@@ -41,31 +41,17 @@ public sealed class PlayerStillWatchingOverlay : View
         Position = new Position(0, 0);
         BackgroundColor = Color.Transparent;
 
-        _scrim = new View
-        {
-            Size = new Size(NuvioThemeTokens.ViewportWidth, NuvioThemeTokens.ViewportHeight),
-            Position = new Position(0, 0),
-            BackgroundColor = new Color(0f, 0f, 0f, 0.34f)
-        };
+        _scrim = NuvioUiComponents.CreateGlassScrim(0.28f);
         Add(_scrim);
 
         const float dialogW = 660f;
         const float dialogH = 264f;
-        _dialog = new View
-        {
-            Position = new Position(
-                (NuvioThemeTokens.ViewportWidth - dialogW) / 2f,
-                (NuvioThemeTokens.ViewportHeight - dialogH) / 2f),
-            Size = new Size(dialogW, dialogH),
-            BackgroundColor = NuvioThemeTokens.FromHex("#1C1C1E", 0.78f),
-            CornerRadius = NuvioThemeTokens.UniformRadius(42f),
-            CornerRadiusPolicy = VisualTransformPolicyType.Absolute,
-            BorderlineWidth = 1.2f,
-            BorderlineColor = new Color(1f, 1f, 1f, 0.16f),
-            PivotPoint = new Position(0.5f, 0.5f, 0.0f)
-        };
-        UiAnimationHelper.TryApplyBackgroundBlur(_dialog, 38f);
-        NuvioUiComponents.ApplyDepthShadow(_dialog, blurRadius: 38f, opacity: 0.62f, offsetY: 18f, extents: 6f);
+        _dialog = NuvioUiComponents.CreateFrostedGlassPanel(
+            (NuvioThemeTokens.ViewportWidth - dialogW) / 2f,
+            (NuvioThemeTokens.ViewportHeight - dialogH) / 2f,
+            dialogW, dialogH,
+            cornerRadius: NuvioUiComponents.GlassPanelCornerRadius,
+            pivotPoint: Position.PivotPointCenter);
         Add(_dialog);
 
         _titleLbl = new TextLabel

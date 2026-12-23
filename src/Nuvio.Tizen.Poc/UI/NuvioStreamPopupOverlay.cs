@@ -56,27 +56,14 @@ public sealed class NuvioStreamPopupOverlay : View
         Position = new Position(0, 0);
         BackgroundColor = Color.Transparent;
 
-        _scrim = new View
-        {
-            Size = new Size(NuvioThemeTokens.ViewportWidth, NuvioThemeTokens.ViewportHeight),
-            Position = new Position(0, 0),
-            BackgroundColor = new Color(0f, 0f, 0f, 0.56f)
-        };
+        _scrim = NuvioUiComponents.CreateGlassScrim(0.32f);
         Add(_scrim);
 
-        // Centered Nuvio TV Liquid Glass Sheet (#1C1C1E Charcoal + depth shadow + #3A3A3C border)
-        _sheet = new View
-        {
-            Position = new Position(340, 116),
-            Size = new Size(1240, 848),
-            BackgroundColor = NuvioThemeTokens.FromHex("#1C1C1E", 0.88f),
-            CornerRadius = NuvioThemeTokens.UniformRadius(36f),
-            CornerRadiusPolicy = VisualTransformPolicyType.Absolute,
-            BorderlineWidth = 1f,
-            BorderlineColor = NuvioThemeTokens.Border
-        };
-        UiAnimationHelper.TryApplyBackgroundBlur(_sheet, 36f);
-        NuvioUiComponents.ApplyDepthShadow(_sheet, blurRadius: 42f, opacity: 0.72f, offsetY: 20f, extents: 8f);
+        // Universal Liquid Glass Sheet matching NuvioSidebarOverlay (zero outer border, blur 38, radius 40)
+        _sheet = NuvioUiComponents.CreateFrostedGlassPanel(
+            340f, 116f, 1240f, 848f,
+            cornerRadius: NuvioUiComponents.GlassPanelCornerRadius,
+            pivotPoint: Position.PivotPointCenter);
         Add(_sheet);
 
         // Header

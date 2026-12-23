@@ -32,14 +32,8 @@ public sealed class AddonsManagerView : View
     {
         Size = new Size(NuvioThemeTokens.ViewportWidth, NuvioThemeTokens.ViewportHeight);
         Position = new Position(0, 0);
-        BackgroundColor = NuvioThemeTokens.FromHex("#4B4D61");
+        NuvioUiComponents.ApplyAppPageBackground(this);
         ClippingMode = ClippingModeType.ClipToBoundingBox;
-
-        Add(PlayerVisualHelper.CreateVerticalGradient(
-            0f, 0f, NuvioThemeTokens.ViewportWidth, NuvioThemeTokens.ViewportHeight,
-            (0.0f, NuvioThemeTokens.FromHex("#54566B")),
-            (0.55f, NuvioThemeTokens.FromHex("#4A4C5F")),
-            (1.0f, NuvioThemeTokens.FromHex("#404254"))));
 
         var subHeader = new TextLabel
         {
@@ -149,7 +143,7 @@ public sealed class AddonsManagerView : View
             {
                 Position = new Position(104, 10),
                 Size = new Size(1712, 88),
-                BackgroundColor = NuvioThemeTokens.FromHex("#737690", 0.50f),
+                BackgroundColor = NuvioUiComponents.SettingsPillNormalBg,
                 CornerRadius = NuvioThemeTokens.UniformRadius(24f)
             };
             holder.Add(row);
@@ -232,8 +226,8 @@ public sealed class AddonsManagerView : View
     {
         var btn = new NuvioFocusableCard(
             width: width, height: 52f,
-            normalBackground: NuvioThemeTokens.FromHex("#737690", 0.62f),
-            focusedBackground: NuvioThemeTokens.FromHex("#F2F2F7"),
+            normalBackground: NuvioUiComponents.SettingsPillNormalBg,
+            focusedBackground: Color.White,
             focusRingColor: Color.Transparent,
             cornerRadius: 26f, focusedScale: 1.05f, borderless: true, enableDepthShadow: false);
         var lbl = new TextLabel

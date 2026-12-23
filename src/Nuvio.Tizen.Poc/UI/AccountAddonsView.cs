@@ -36,14 +36,8 @@ public sealed class AccountAddonsView : View
     {
         Size = new Size(NuvioThemeTokens.ViewportWidth, NuvioThemeTokens.ViewportHeight);
         Position = new Position(0, 0);
-        BackgroundColor = NuvioThemeTokens.FromHex("#4B4D61");
+        NuvioUiComponents.ApplyAppPageBackground(this);
         ClippingMode = ClippingModeType.ClipToBoundingBox;
-
-        Add(PlayerVisualHelper.CreateVerticalGradient(
-            0f, 0f, NuvioThemeTokens.ViewportWidth, NuvioThemeTokens.ViewportHeight,
-            (0.0f, NuvioThemeTokens.FromHex("#54566B")),
-            (0.55f, NuvioThemeTokens.FromHex("#4A4C5F")),
-            (1.0f, NuvioThemeTokens.FromHex("#404254"))));
 
         // Left column: large outline user emblem + live account/code summary
         _leftIcon = new ImageView
@@ -117,9 +111,9 @@ public sealed class AccountAddonsView : View
         var actionsSection = CreateSectionLabel("CONTA", rightX, 158, rightW);
         Add(actionsSection);
 
-        _loginButton = CreatePillRow("Conectar com Código TV", rightX, 196, rightW, destructive: false, () => StartTvLoginRequested?.Invoke());
-        _syncButton = CreatePillRow("Sincronizar Tudo Agora", rightX, 272, rightW, destructive: false, () => SyncNowRequested?.Invoke());
-        _logoutButton = CreatePillRow("Sair da Conta", rightX, 348, rightW, destructive: true, () => LogoutRequested?.Invoke());
+        _loginButton = CreatePillRow("Conectar com Código TV", rightX, 194, rightW, destructive: false, () => StartTvLoginRequested?.Invoke());
+        _syncButton = CreatePillRow("Sincronizar Tudo Agora", rightX, 264, rightW, destructive: false, () => SyncNowRequested?.Invoke());
+        _logoutButton = CreatePillRow("Sair da Conta", rightX, 334, rightW, destructive: true, () => LogoutRequested?.Invoke());
         Add(_loginButton);
         Add(_syncButton);
         Add(_logoutButton);
@@ -143,7 +137,7 @@ public sealed class AccountAddonsView : View
         {
             Position = new Position(rightX, 612),
             Size = new Size(rightW, 388),
-            BackgroundColor = NuvioThemeTokens.FromHex("#737690", 0.42f),
+            BackgroundColor = NuvioUiComponents.SettingsPillNormalBg,
             CornerRadius = NuvioThemeTokens.UniformRadius(26f),
             CornerRadiusPolicy = VisualTransformPolicyType.Absolute
         };
@@ -300,18 +294,18 @@ public sealed class AccountAddonsView : View
     {
         var normalBg = destructive
             ? NuvioThemeTokens.FromHex("#B83B48", 0.68f)
-            : NuvioThemeTokens.FromHex("#737690", 0.56f);
+            : NuvioUiComponents.SettingsPillNormalBg;
         var focusedBg = destructive
             ? NuvioThemeTokens.FromHex("#FF453A")
-            : NuvioThemeTokens.FromHex("#F2F2F7");
+            : Color.White;
 
         var card = new NuvioFocusableCard(
             width: width,
-            height: 64f,
+            height: 58f,
             normalBackground: normalBg,
             focusedBackground: focusedBg,
             focusRingColor: Color.Transparent,
-            cornerRadius: 32f,
+            cornerRadius: 29f,
             focusedScale: 1.03f,
             borderless: true,
             enableDepthShadow: false)
@@ -322,40 +316,40 @@ public sealed class AccountAddonsView : View
         var titleLbl = new TextLabel
         {
             Position = new Position(28, 0),
-            Size = new Size(width - 80f, 64),
+            Size = new Size(width - 80f, 58),
             Text = text,
             FontFamily = NuvioThemeTokens.PrimaryFontFamily,
-            PixelSize = 22f,
+            PixelSize = 25f,
             TextColor = Color.White,
             VerticalAlignment = VerticalAlignment.Center,
             Ellipsis = true
         };
-        NuvioUiComponents.ApplyFontWeight(titleLbl, "bold");
+        NuvioUiComponents.ApplyFontWeight(titleLbl, "extraBold");
         card.Add(titleLbl);
 
         var chevLbl = new TextLabel
         {
             Position = new Position(width - 48f, 0),
-            Size = new Size(34, 64),
+            Size = new Size(34, 58),
             Text = "›",
             FontFamily = NuvioThemeTokens.PrimaryFontFamily,
-            PixelSize = 28f,
-            TextColor = new Color(1f, 1f, 1f, 0.78f),
+            PixelSize = 30f,
+            TextColor = new Color(1f, 1f, 1f, 0.80f),
             HorizontalAlignment = HorizontalAlignment.Center,
             VerticalAlignment = VerticalAlignment.Center
         };
-        NuvioUiComponents.ApplyFontWeight(chevLbl, "bold");
+        NuvioUiComponents.ApplyFontWeight(chevLbl, "extraBold");
         card.Add(chevLbl);
 
         card.FocusGained += (_, _) =>
         {
-            titleLbl.TextColor = destructive ? Color.White : NuvioThemeTokens.FromHex("#1C1C1E");
-            chevLbl.TextColor = destructive ? Color.White : NuvioThemeTokens.FromHex("#48484A");
+            titleLbl.TextColor = destructive ? Color.White : NuvioThemeTokens.FromHex("#111113");
+            chevLbl.TextColor = destructive ? Color.White : NuvioThemeTokens.FromHex("#55555B");
         };
         card.FocusLost += (_, _) =>
         {
             titleLbl.TextColor = Color.White;
-            chevLbl.TextColor = new Color(1f, 1f, 1f, 0.78f);
+            chevLbl.TextColor = new Color(1f, 1f, 1f, 0.80f);
         };
         card.Activated += (_, _) => onClick();
         return card;
