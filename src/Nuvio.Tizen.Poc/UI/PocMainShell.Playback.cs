@@ -1379,6 +1379,55 @@ public sealed partial class PocMainShell
         await OpenFromContinueWatchingAsync(wp).ConfigureAwait(false);
     }
 
+    private async Task PlayHeroTrailerAsync(CatalogItem item)
+    {
+        if (!_tmdb.IsConfigured)
+        {
+            await OpenDetailAsync(item).ConfigureAwait(false);
+            return;
+        }
+
+        FadeToBlackForPlayback($"Carregando trailer de {item.Name}...");
+        try
+        {
+            var stub = new MetaDetail
+            {
+                Id = item.Id,
+                ImdbId = item.Id.StartsWith("tt", StringComparison.OrdinalIgnoreCase) ? item.Id : null,
+                Type = item.Type,
+                Name = item.Name,
+                Poster = item.Poster,
+                Background = item.Background,
+                Logo = item.Logo,
+                Description = item.Description,
+                ReleaseInfo = item.ReleaseInfo,
+                Certification = item.Certification,
+                Genres = item.Genres
+            };
+
+            var enriched = await _tmdb.EnrichMetaAsync(stub, "pt-BR").ConfigureAwait(false);
+            var trailer = enriched.Trailers.FirstOrDefault()
+                ?? (!string.IsNullOrWhiteSpace(enriched.TrailerKey)
+                    ? new TrailerVideoItem { Key = enriched.TrailerKey!, Name = enriched.TrailerName ?? "Trailer", Type = "Trailer", Language = "pt" }
+                    : null);
+
+            if (trailer is null)
+            {
+                HidePlayTransitionCurtain();
+                await OpenDetailAsync(item).ConfigureAwait(false);
+                return;
+            }
+
+            _currentMeta = enriched;
+            await PlayTrailerAsync(enriched, trailer).ConfigureAwait(false);
+        }
+        catch
+        {
+            HidePlayTransitionCurtain();
+            await OpenDetailAsync(item).ConfigureAwait(false);
+        }
+    }
+
     private async Task PlayTrailerAsync(MetaDetail meta, TrailerVideoItem selectedTrailer)
     {
         if (_isEmulator)

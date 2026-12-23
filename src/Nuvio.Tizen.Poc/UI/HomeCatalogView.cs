@@ -91,6 +91,7 @@ public sealed class HomeCatalogView : View
     private readonly NuvioFocusableCard _heroLibBtn;
     private readonly ImageView _heroLibIcon;
     private readonly NuvioFocusableCard _heroInfoBtn;
+    private readonly NuvioFocusableCard _heroTrailerBtn;
     private readonly NuvioFocusableCard _heroNextBtn;
     private readonly View _dotsContainer;
     private readonly List<View> _dotViews = new();
@@ -136,6 +137,7 @@ public sealed class HomeCatalogView : View
     public event Action<CatalogItem>? ItemActivated;
     public event Action<CatalogItem>? ItemLongPressed;
     public event Action<CatalogItem>? HeroPlayRequested;
+    public event Action<CatalogItem>? HeroTrailerRequested;
     public event Action<CatalogItem>? HeroToggleLibraryRequested;
     public event Action<WatchProgressEntry>? ContinueWatchingFocused;
     public event Action<WatchProgressEntry>? ContinueWatchingActivated;
@@ -282,8 +284,38 @@ public sealed class HomeCatalogView : View
         };
         _heroContentLayer.Add(_heroInfoBtn);
 
+        _heroTrailerBtn = new NuvioFocusableCard(
+            width: 152f, height: 64f,
+            normalBackground: NuvioThemeTokens.FromHex("#2C2C2E", 0.78f),
+            focusedBackground: Color.White,
+            focusRingColor: Color.Transparent,
+            cornerRadius: 32f, focusedScale: 1.07f, borderless: true, enableDepthShadow: true)
+        {
+            Position = new Position(498f, 732f)
+        };
+        var trailerLbl = new TextLabel
+        {
+            Position = new Position(0f, 0f),
+            Size = new Size(152f, 64f),
+            Text = L.T("detail.trailer"),
+            FontFamily = NuvioThemeTokens.PrimaryFontFamily,
+            PixelSize = 22f,
+            TextColor = Color.White,
+            HorizontalAlignment = HorizontalAlignment.Center,
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        NuvioUiComponents.ApplyFontWeight(trailerLbl, "semibold");
+        _heroTrailerBtn.Add(trailerLbl);
+        _heroTrailerBtn.FocusGained += (_, _) => { trailerLbl.TextColor = Color.Black; RememberHeroFocus(_heroTrailerBtn); RestoreHeroExpanded(); };
+        _heroTrailerBtn.FocusLost += (_, _) => trailerLbl.TextColor = Color.White;
+        _heroTrailerBtn.Activated += (_, _) =>
+        {
+            if (_activeHeroItem is not null) HeroTrailerRequested?.Invoke(_activeHeroItem);
+        };
+        _heroContentLayer.Add(_heroTrailerBtn);
+
         // Bare chevron (Photo 1: nothing around it until focused; Right or OK advances spotlight!)
-        _heroNextBtn = NuvioUiComponents.CreateBareChevronButton(494f, 734f, "ic_nuvio_chevron_right.svg", out _, diameter: 60f, iconSize: 28f);
+        _heroNextBtn = NuvioUiComponents.CreateBareChevronButton(664f, 734f, "ic_nuvio_chevron_right.svg", out _, diameter: 60f, iconSize: 28f);
         _heroNextBtn.FocusGained += (_, _) => { RememberHeroFocus(_heroNextBtn); RestoreHeroExpanded(); };
         _heroNextBtn.Activated += (_, _) =>
         {
@@ -307,8 +339,10 @@ public sealed class HomeCatalogView : View
         _heroLibBtn.LeftFocusableView = _heroPlayBtn;
         _heroLibBtn.RightFocusableView = _heroInfoBtn;
         _heroInfoBtn.LeftFocusableView = _heroLibBtn;
-        _heroInfoBtn.RightFocusableView = _heroNextBtn;
-        _heroNextBtn.LeftFocusableView = _heroInfoBtn;
+        _heroInfoBtn.RightFocusableView = _heroTrailerBtn;
+        _heroTrailerBtn.LeftFocusableView = _heroInfoBtn;
+        _heroTrailerBtn.RightFocusableView = _heroNextBtn;
+        _heroNextBtn.LeftFocusableView = _heroTrailerBtn;
 
         // Centered Nuvio TV Pagination Capsule
         _dotsContainer = new View
@@ -379,6 +413,7 @@ public sealed class HomeCatalogView : View
         _heroPlayBtn.UpFocusableView = topPill;
         _heroLibBtn.UpFocusableView = topPill;
         _heroInfoBtn.UpFocusableView = topPill;
+        _heroTrailerBtn.UpFocusableView = topPill;
         _heroNextBtn.UpFocusableView = topPill;
     }
 
@@ -762,6 +797,7 @@ public sealed class HomeCatalogView : View
                 _heroPlayBtn.DownFocusableView = newFirst;
                 _heroLibBtn.DownFocusableView = newFirst;
                 _heroInfoBtn.DownFocusableView = newFirst;
+                _heroTrailerBtn.DownFocusableView = newFirst;
                 _heroNextBtn.DownFocusableView = newFirst;
                 _rowBindings[newIdx].ScrollRow.BindVerticalNeighbors(_heroPlayBtn, null);
             }
@@ -885,6 +921,7 @@ public sealed class HomeCatalogView : View
         _heroPlayBtn.DownFocusableView = firstRowItem;
         _heroLibBtn.DownFocusableView = firstRowItem;
         _heroInfoBtn.DownFocusableView = firstRowItem;
+        _heroTrailerBtn.DownFocusableView = firstRowItem;
         _heroNextBtn.DownFocusableView = firstRowItem;
 
         for (int i = 0; i < _rowBindings.Count; i++)

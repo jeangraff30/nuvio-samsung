@@ -293,6 +293,7 @@ public sealed partial class PocMainShell : IDisposable
             else
                 _ = OpenDetailAsync(item);
         };
+        _homeView.HeroTrailerRequested += item => _ = PlayHeroTrailerAsync(item);
         _homeView.HeroToggleLibraryRequested += item => _ = ToggleLibraryForCatalogItemAsync(item);
         _homeView.ContinueWatchingFocused += TriggerContinueWatchingPrefetch;
         _homeView.ContinueWatchingActivated += wp => _ = OpenFromContinueWatchingAsync(wp);
