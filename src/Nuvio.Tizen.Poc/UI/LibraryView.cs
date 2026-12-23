@@ -51,7 +51,7 @@ public sealed class LibraryView : View
         Size = new Size(NuvioThemeTokens.ViewportWidth, NuvioThemeTokens.ViewportHeight);
         Position = new Position(0, 0);
         // Mesmo fundo cinza-ardósia da Home (HomeCatalogView)
-        BackgroundColor = NuvioThemeTokens.FromHex("#2C2E33");
+        BackgroundColor = NuvioThemeTokens.SlateBackground;
         ClippingMode = ClippingModeType.ClipToBoundingBox;
 
         // Filtros em pílulas alinhados abaixo do pill flutuante "< Biblioteca" (sem repetir o título "Biblioteca")

@@ -87,7 +87,7 @@ public sealed class CollectionsView : View
         _imageCache = imageCache;
         Size = new Size(NuvioThemeTokens.ViewportWidth, NuvioThemeTokens.ViewportHeight);
         Position = new Position(0, 0);
-        BackgroundColor = NuvioThemeTokens.FromHex("#2C2E33");
+        BackgroundColor = NuvioThemeTokens.SlateBackground;
         ClippingMode = ClippingModeType.ClipToBoundingBox;
 
         // ══════════════════════════════════════════════════════════════════
@@ -97,7 +97,7 @@ public sealed class CollectionsView : View
         {
             Position = new Position(0, 0),
             Size = new Size(NuvioThemeTokens.ViewportWidth, NuvioThemeTokens.ViewportHeight),
-            BackgroundColor = NuvioThemeTokens.FromHex("#2C2E33"),
+            BackgroundColor = NuvioThemeTokens.SlateBackground,
             ClippingMode = ClippingModeType.ClipToBoundingBox
         };
         Add(_storeContainer);
@@ -122,7 +122,7 @@ public sealed class CollectionsView : View
             0f, 620f, NuvioThemeTokens.ViewportWidth, 460f,
             (0.0f, Color.Transparent),
             (0.55f, NuvioThemeTokens.FromHex("#141519", 0.72f)),
-            (1.0f, NuvioThemeTokens.FromHex("#2C2E33", 0.96f)));
+            (1.0f, NuvioThemeTokens.FromHex("#2B303D", 0.96f)));
         _storeContainer.Add(_heroBottomScrim);
 
         _heroContentLayer = new View
@@ -247,7 +247,7 @@ public sealed class CollectionsView : View
         {
             Position = new Position(0, 0),
             Size = new Size(NuvioThemeTokens.ViewportWidth, NuvioThemeTokens.ViewportHeight),
-            BackgroundColor = NuvioThemeTokens.FromHex("#2C2E33"),
+            BackgroundColor = NuvioThemeTokens.SlateBackground,
             Opacity = 0f
         };
         _storeContainer.Add(_rowsBackdrop);
@@ -266,7 +266,7 @@ public sealed class CollectionsView : View
         {
             Position = new Position(0, 0),
             Size = new Size(NuvioThemeTokens.ViewportWidth, NuvioThemeTokens.ViewportHeight),
-            BackgroundColor = NuvioThemeTokens.FromHex("#2C2E33"),
+            BackgroundColor = NuvioThemeTokens.SlateBackground,
             ClippingMode = ClippingModeType.ClipToBoundingBox
         };
 

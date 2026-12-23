@@ -19,6 +19,9 @@ public static class NuvioThemeTokens
     public static readonly Color Primary = FromHex("#000000");             // Nuvio TV Black
     public static readonly Color Secondary = FromHex("#1C1C1E");           // Nuvio TV Charcoal
     public static readonly Color Background = FromHex("#121212");          // Nuvio TV Deep Gray
+    public static readonly Color SlateBackgroundTop = FromHex("#313644");  // Cool Slate Gray Top
+    public static readonly Color SlateBackground = FromHex("#2B303D");     // Cool Slate Gray Base (tvOS catalog bg)
+    public static readonly Color SlateBackgroundBottom = FromHex("#232733"); // Cool Slate Gray Bottom
     public static readonly Color Surface = FromHex("#232323");             // Nuvio TV Surface Gray
     public static readonly Color Border = FromHex("#3A3A3C");              // Nuvio TV Border Gray
     public static readonly Color Accent = FromHex("#FFFFFF");              // Nuvio TV White

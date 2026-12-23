@@ -54,7 +54,7 @@ public sealed class CatalogSeeAllView : View
         _imageCache = imageCache;
         Size = new Size(NuvioThemeTokens.ViewportWidth, NuvioThemeTokens.ViewportHeight);
         Position = new Position(0, 0);
-        BackgroundColor = NuvioThemeTokens.FromHex("#2C2E33");
+        BackgroundColor = NuvioThemeTokens.SlateBackground;
         ClippingMode = ClippingModeType.ClipToBoundingBox;
 
         _titleLabel = new TextLabel

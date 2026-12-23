@@ -19,7 +19,7 @@ namespace Nuvio.Tizen.Poc.UI;
 /// </summary>
 public sealed class HomeCatalogView : View
 {
-    private const float RowPaddingLeft = 86f;
+    private const float RowPaddingLeft = 88f;
     private const float HeroRowsPeekY = 886f;
     private const float HeroRowsPeekH = 194f;
     private const float SplitRowsY = 296f;
@@ -165,8 +165,8 @@ public sealed class HomeCatalogView : View
         _imageCache = imageCache;
         Size = new Size(NuvioThemeTokens.ViewportWidth, NuvioThemeTokens.ViewportHeight);
         Position = new Position(0, 0);
-        // Unified Nuvio TV slate background matching PersonDetailView
-        BackgroundColor = NuvioThemeTokens.FromHex("#2C2E33");
+        // Unified Nuvio TV cool slate-gray background matching tvOS catalog canvas
+        BackgroundColor = NuvioThemeTokens.SlateBackground;
         ClippingMode = ClippingModeType.ClipToBoundingBox;
 
         // 1. Full-Screen Edge-to-Edge Nuvio TV Hero Backdrop (dual-buffer for silky crossfade!)
@@ -196,8 +196,8 @@ public sealed class HomeCatalogView : View
         _heroBottomScrim = PlayerVisualHelper.CreateVerticalGradient(
             0f, 680f, NuvioThemeTokens.ViewportWidth, 400f,
             (0.0f, Color.Transparent),
-            (0.58f, NuvioThemeTokens.FromHex("#121212", 0.58f)),
-            (1.0f, NuvioThemeTokens.FromHex("#121212", 0.88f)));
+            (0.58f, NuvioThemeTokens.FromHex("#2B303D", 0.62f)),
+            (1.0f, NuvioThemeTokens.FromHex("#2B303D", 0.94f)));
         Add(_heroBottomScrim);
 
         // 2. Hero Foreground Content (Photo 1)
@@ -373,19 +373,19 @@ public sealed class HomeCatalogView : View
         _dotsContainer.Hide();
         _heroContentLayer.Add(_dotsContainer);
 
-        // 3. Unified Slate Gradient Surface behind Scrollable Rails (matching PersonDetailView)
+        // 3. Unified Cool Slate-Gray Surface behind Scrollable Rails (matching TV reference)
         _rowsBackdrop = new View
         {
             Position = new Position(0, HeroRowsPeekY),
             Size = new Size(NuvioThemeTokens.ViewportWidth, NuvioThemeTokens.ViewportHeight),
-            BackgroundColor = NuvioThemeTokens.FromHex("#2C2E33"),
+            BackgroundColor = NuvioThemeTokens.SlateBackground,
             Opacity = 0.0f
         };
         _rowsBackdrop.Add(PlayerVisualHelper.CreateVerticalGradient(
             0f, 0f, NuvioThemeTokens.ViewportWidth, NuvioThemeTokens.ViewportHeight,
-            (0.0f, NuvioThemeTokens.FromHex("#34373D", 0.95f)),
-            (0.55f, NuvioThemeTokens.FromHex("#2C2E33", 0.98f)),
-            (1.0f, NuvioThemeTokens.FromHex("#222428", 1.0f))));
+            (0.0f, NuvioThemeTokens.FromHex("#313644", 0.96f)),
+            (0.55f, NuvioThemeTokens.FromHex("#2B303D", 0.99f)),
+            (1.0f, NuvioThemeTokens.FromHex("#232733", 1.0f))));
         Add(_rowsBackdrop);
 
         // 4. Scrollable Rails Area (spacing calibrated to tvOS framing: previous row peeks above, next row below)
@@ -750,8 +750,8 @@ public sealed class HomeCatalogView : View
         var prevDown = rowIdx + 1 < _rowBindings.Count ? _rowBindings[rowIdx + 1].ScrollRow.FirstItem : null;
 
         bool isLandscape = binding.IsLandscape;
-        int imgW = isLandscape ? 560 : 264;
-        int imgH = isLandscape ? 640 : 394;
+        int imgW = isLandscape ? 560 : 262;
+        int imgH = isLandscape ? 640 : 393;
         int logoW = isLandscape ? 280 : 218;
         int logoH = isLandscape ? 62 : 62;
         int startIndex = binding.CatalogData?.Items.Count ?? 0;
@@ -1182,13 +1182,13 @@ private void AddContinueWatchingRow(List<WatchProgressEntry> items)
     {
         int rowIdx = _rowBindings.Count;
         // Catálogos configurados como landscape no AIOMetadata usam cards editoriais verticais grandes (560x640);
-        // catálogos padrão usam 6 cards 264x394 visíveis + 7º card parcial na borda direita (gap 32px, paddingLeft 86px).
+        // catálogos padrão exibem exatamente 6 cards 262x393 inteiros na tela (88..1830) + 7º card parcial na borda direita (gap 34px).
         bool isLandscape = row.IsLandscapeRow;
-        float cardW = isLandscape ? 560f : 264f;
-        float cardH = isLandscape ? 640f : 394f;
-        float cardGap = isLandscape ? 28f : 32f;
-        float scrollRowH = isLandscape ? 690f : 444f;
-        float containerH = isLandscape ? 722f : 476f;
+        float cardW = isLandscape ? 560f : 262f;
+        float cardH = isLandscape ? 640f : 393f;
+        float cardGap = isLandscape ? 28f : 34f;
+        float scrollRowH = isLandscape ? 690f : 443f;
+        float containerH = isLandscape ? 722f : 475f;
         float focusScale = isLandscape ? 1.05f : 1.09f;
         int imgW = (int)cardW;
         int imgH = (int)cardH;
@@ -1282,8 +1282,8 @@ private void AddContinueWatchingRow(List<WatchProgressEntry> items)
         bool hydrateNow,
         bool isLandscape = false)
     {
-        float cardW = isLandscape ? 560f : 264f;
-        float cardH = isLandscape ? 640f : 394f;
+        float cardW = isLandscape ? 560f : 262f;
+        float cardH = isLandscape ? 640f : 393f;
         float focusScale = isLandscape ? 1.05f : 1.09f;
         int imgW = (int)cardW;
         int imgH = (int)cardH;
@@ -1338,7 +1338,7 @@ private void AddContinueWatchingRow(List<WatchProgressEntry> items)
             rankBadge.RaiseToTop();
         }
 
-        float bottomScrimY = isLandscape ? 340f : 254f;
+        float bottomScrimY = isLandscape ? 340f : 253f;
         float bottomScrimH = isLandscape ? 300f : 140f;
         var bottomScrim = PlayerVisualHelper.CreateVerticalGradient(
             0f, bottomScrimY, cardW, bottomScrimH,

@@ -76,15 +76,15 @@ public sealed class SearchView : View
         _imageCache = imageCache;
         Size = new Size(NuvioThemeTokens.ViewportWidth, NuvioThemeTokens.ViewportHeight);
         Position = new Position(0, 0);
-        BackgroundColor = NuvioThemeTokens.FromHex("#2C2E33");
+        BackgroundColor = NuvioThemeTokens.SlateBackground;
         ClippingMode = ClippingModeType.ClipToBoundingBox;
 
         // Unified Nuvio TV slate background gradient (matching PersonDetailView & HomeCatalogView)
         Add(PlayerVisualHelper.CreateVerticalGradient(
             0f, 0f, NuvioThemeTokens.ViewportWidth, NuvioThemeTokens.ViewportHeight,
-            (0.0f, NuvioThemeTokens.FromHex("#34373D", 0.95f)),
-            (0.55f, NuvioThemeTokens.FromHex("#2C2E33", 0.98f)),
-            (1.0f, NuvioThemeTokens.FromHex("#222428", 1.0f))));
+            (0.0f, NuvioThemeTokens.FromHex("#313644", 0.96f)),
+            (0.55f, NuvioThemeTokens.FromHex("#2B303D", 0.99f)),
+            (1.0f, NuvioThemeTokens.FromHex("#232733", 1.0f))));
 
         // 1. Top Search Header (magnifying glass + large bold Nuvio TV placeholder)
         var searchIcon = NuvioUiComponents.CreateMonochromeIcon(

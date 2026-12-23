@@ -44,11 +44,11 @@ public static class RowScrollWindowMath
         float itemLeftDoc = paddingLeft + focusedIndex * step;
         float itemRightDoc = itemLeftDoc + itemWidth;
 
-        // Zona de disparo à direita: reserva 1 card inteiro + margem à direita para garantir peek contínuo.
-        // Em 1920px com paddingLeft=86, card=264, gap=32 (step=296): rightGuard=1538 ->
-        // cards 1..5 (índices 0..4) NÃO movem a fileira; ao chegar no card 6 (índice 5), desliza!
-        float rightGuard = Math.Max(paddingLeft + itemWidth, viewportWidth - paddingLeft - step);
-        float leftGuard = paddingLeft + step;
+        // Janela visível completa: mantém a fileira parada enquanto o foco percorre todos os cards inteiros
+        // na tela (em 1920px com paddingLeft=88, card=262, gap=34 -> 6 cards inteiros 1..6 + 7º parcial na borda).
+        // Só desliza ao avançar para além do último card visível (ex.: card 7 em diante), revelando peek à esquerda e à direita.
+        float rightGuard = Math.Max(paddingLeft + itemWidth, viewportWidth - paddingLeft);
+        float leftGuard = paddingLeft;
 
         float screenLeft = itemLeftDoc - clampedCur;
         float screenRight = itemRightDoc - clampedCur;

@@ -6,25 +6,25 @@ namespace Nuvio.Tizen.Core.Tests;
 public sealed class RowScrollWindowMathTests
 {
     private const float ViewportW = 1920f;
-    private const float CardW = 264f;
-    private const float Gap = 32f;
-    private const float PadLeft = 86f;
+    private const float CardW = 262f;
+    private const float Gap = 34f;
+    private const float PadLeft = 88f;
 
     [Fact]
-    public void WindowedScroll_DoesNotMoveForFirstFiveCards_ThenSlidesAtSixthWithLeftAndRightPeek()
+    public void WindowedScroll_ShowsSixFullCardsWithoutMoving_ThenSlidesAfterSixthWithLeftAndRightPeek()
     {
         const int totalItems = 11; // 10 posters + Ver Todos
         float scroll = 0f;
 
-        // Cards 1..5 (indices 0..4): row stays completely still (scroll == 0)
-        for (int idx = 0; idx <= 4; idx++)
+        // Cards 1..6 (indices 0..5): ALL 6 full cards stay completely still (scroll == 0)
+        for (int idx = 0; idx <= 5; idx++)
         {
             scroll = RowScrollWindowMath.ComputeWindowedScrollOffset(idx, totalItems, scroll, ViewportW, CardW, Gap, PadLeft);
             Assert.Equal(0f, scroll);
         }
 
-        // Card 6 (index 5): row slides smoothly so card 1 peeks on the left and card 8 peeks on the right!
-        scroll = RowScrollWindowMath.ComputeWindowedScrollOffset(5, totalItems, scroll, ViewportW, CardW, Gap, PadLeft);
+        // Card 7 (index 6): slides cleanly by 1 card so card 1 peeks on the left and card 8 peeks on the right!
+        scroll = RowScrollWindowMath.ComputeWindowedScrollOffset(6, totalItems, scroll, ViewportW, CardW, Gap, PadLeft);
         Assert.True(scroll > 250f && scroll < 320f);
 
         // Verify left peek (card 0 partially visible on left edge)
@@ -36,9 +36,12 @@ public sealed class RowScrollWindowMathTests
         float card7Left = PadLeft + 7 * step - scroll;
         Assert.True(card7Left > ViewportW - 90f && card7Left < ViewportW);
 
-        // Going back left to card 5 (index 4) & card 4 (index 3) stays stationary inside visible window
-        float scrollAfterBack1 = RowScrollWindowMath.ComputeWindowedScrollOffset(4, totalItems, scroll, ViewportW, CardW, Gap, PadLeft);
-        Assert.Equal(scroll, scrollAfterBack1);
+        // Going back left across visible cards (6..2, indices 5..1) stays stationary inside visible window
+        for (int idx = 5; idx >= 1; idx--)
+        {
+            float next = RowScrollWindowMath.ComputeWindowedScrollOffset(idx, totalItems, scroll, ViewportW, CardW, Gap, PadLeft);
+            Assert.Equal(scroll, next);
+        }
 
         // Returning to card 1 (index 0) snaps cleanly back to 0
         float scrollBackStart = RowScrollWindowMath.ComputeWindowedScrollOffset(0, totalItems, scroll, ViewportW, CardW, Gap, PadLeft);
