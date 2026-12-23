@@ -424,6 +424,9 @@ public sealed record AppUserSettings
     public bool SubtitleAutoSyncEnabled { get; init; } = true;
     public bool TraktScrobbleEnabled { get; init; } = true;
     public bool SimklScrobbleEnabled { get; init; } = true;
+    public bool AmbientModeEnabled { get; init; } = true;
+    public int AmbientModeTimeoutMinutes { get; init; } = AmbientModeConstants.DefaultTimeoutMinutes;
+    public List<string> AmbientModeCatalogKeys { get; init; } = new();
 }
 
 public sealed record TraktAuthSession

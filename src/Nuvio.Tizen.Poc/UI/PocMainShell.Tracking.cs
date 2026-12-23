@@ -34,13 +34,18 @@ public sealed partial class PocMainShell
     private void BindSettingsViewState()
     {
         var st = _store.Current;
+        var availableCatalogs = _currentCatalogRows
+            .Where(r => r.Items.Count > 0 && !string.IsNullOrWhiteSpace(r.Key))
+            .Select(r => (r.Key, r.Title, r.Type.Equals("series", StringComparison.OrdinalIgnoreCase) ? L.T("ambient.type_series") : L.T("ambient.type_movie")))
+            .ToList();
         _settingsView.BindState(
             st.Settings,
             st.TraktSession,
             st.SimklSession,
             _trakt.IsConfigured,
             _simkl.IsConfigured,
-            !string.IsNullOrWhiteSpace(NuvioBuildConfig.AnimeSkipClientId));
+            !string.IsNullOrWhiteSpace(NuvioBuildConfig.AnimeSkipClientId),
+            availableCatalogs);
     }
 
     private void CancelTrackingAuthFlow()

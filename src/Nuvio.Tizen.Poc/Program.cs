@@ -309,6 +309,11 @@ internal sealed class Program : NUIApplication
             return false;
         }
 
+        if (_shell is not null && _shell.HandleAmbientKeyIntercept(keyCode, key.State == Key.StateType.Down, key.State == Key.StateType.Up))
+        {
+            return true;
+        }
+
         if (IsHardwareMediaKey(keyName, logical, keyCode))
         {
             if (key.State == Key.StateType.Down)

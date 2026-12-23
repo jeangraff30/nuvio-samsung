@@ -1743,13 +1743,13 @@ private void AddContinueWatchingRow(List<WatchProgressEntry> items)
 
                         _heroCrossfadeAnim?.Stop();
                         _heroCrossfadeAnim?.Dispose();
-                        _heroCrossfadeAnim = new Animation(580)
+                        _heroCrossfadeAnim = new Animation(920)
                         {
-                            DefaultAlphaFunction = new AlphaFunction(new Vector2(0.22f, 1.0f), new Vector2(0.36f, 1.0f))
+                            DefaultAlphaFunction = new AlphaFunction(new Vector2(0.35f, 0.0f), new Vector2(0.25f, 1.0f))
                         };
                         _heroCrossfadeAnim.AnimateTo(outgoingHost, "PositionX", -dir * slideW);
                         _heroCrossfadeAnim.AnimateTo(incomingHost, "PositionX", 0.0f);
-                        _heroCrossfadeAnim.AnimateTo(_heroTextGroup, "Opacity", 1.0f, 110, 420);
+                        _heroCrossfadeAnim.AnimateTo(_heroTextGroup, "Opacity", 1.0f, 200, 560);
                         _heroCrossfadeAnim.Finished += (_, _) =>
                         {
                             if (gen == _heroSlideGen)

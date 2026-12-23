@@ -1999,6 +1999,7 @@ public sealed partial class PocMainShell
     {
         if (playing)
         {
+            DismissAmbientModeIfShowing();
             StopInlineHeroTrailer();
             CancelExitShieldTimer();
             _exitShield.Hide();

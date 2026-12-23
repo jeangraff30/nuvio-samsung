@@ -38,6 +38,7 @@ public sealed class SettingsView : View
     private bool _traktConfigured;
     private bool _simklConfigured;
     private bool _animeSkipEnvClientConfigured;
+    private IReadOnlyList<(string Key, string Title, string Source)> _availableCatalogs = Array.Empty<(string, string, string)>();
     private bool _inSubPicker;
     private int _returnRowIndex;
 
@@ -46,6 +47,7 @@ public sealed class SettingsView : View
     public event Action? OpenAccountRequested;
     public event Action? OpenAddonsRequested;
     public event Action? OpenDiagnosticsRequested;
+    public event Action? PreviewAmbientModeRequested;
     public event Action? TraktConnectRequested;
     public event Action? TraktSyncRequested;
     public event Action? TraktDisconnectRequested;
@@ -182,7 +184,8 @@ public sealed class SettingsView : View
         SimklAuthSession? simklSession = null,
         bool traktConfigured = false,
         bool simklConfigured = false,
-        bool animeSkipEnvClientConfigured = false)
+        bool animeSkipEnvClientConfigured = false,
+        IReadOnlyList<(string Key, string Title, string Source)>? availableCatalogs = null)
     {
         _settings = settings;
         _traktSession = traktSession;
@@ -190,6 +193,7 @@ public sealed class SettingsView : View
         _traktConfigured = traktConfigured;
         _simklConfigured = simklConfigured;
         _animeSkipEnvClientConfigured = animeSkipEnvClientConfigured;
+        if (availableCatalogs is not null) _availableCatalogs = availableCatalogs;
         if (_inSubPicker)
         {
             CloseSubPicker();
@@ -420,6 +424,45 @@ public sealed class SettingsView : View
         AddPillRow(L.T("settings.hide_unsafe"), _settings.HideUnsafeTizenStreams ? L.T("common.enabled") : L.T("common.disabled"), "sliders", showChevron: false, () =>
             UpdateSettings(_settings with { HideUnsafeTizenStreams = !_settings.HideUnsafeTizenStreams }));
 
+        AddSectionLabel(L.T("settings.section_ambient"));
+        AddPillRow(L.T("settings.ambient_enabled"), _settings.AmbientModeEnabled ? L.T("common.enabled") : L.T("common.disabled"), "globe", showChevron: false, () =>
+            UpdateSettings(_settings with { AmbientModeEnabled = !_settings.AmbientModeEnabled }));
+        if (_settings.AmbientModeEnabled)
+        {
+            AddPillRow(L.T("settings.ambient_timeout"), L.F("settings.ambient_timeout_min", _settings.AmbientModeTimeoutMinutes), "sliders", showChevron: true, () =>
+            {
+                OpenSubPicker(
+                    L.T("settings.ambient_timeout"),
+                    "sliders",
+                    _settings.AmbientModeTimeoutMinutes.ToString(),
+                    AmbientModeConstants.TimeoutOptionsMinutes
+                        .Select(m => new PickerChoice(L.F("settings.ambient_timeout_min", m), L.T("settings.ambient_enabled"), m.ToString()))
+                        .ToArray(),
+                    val => { if (int.TryParse(val, out int m)) UpdateSettings(_settings with { AmbientModeTimeoutMinutes = m }); });
+            });
+
+            var validSelected = _settings.AmbientModeCatalogKeys
+                .Where(k => _availableCatalogs.Any(c => string.Equals(c.Key, k, StringComparison.OrdinalIgnoreCase)))
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .Take(AmbientModeConstants.MaxCatalogs)
+                .ToList();
+            string catValue = validSelected.Count == 0
+                ? L.T("settings.ambient_catalogs_default")
+                : L.F("settings.ambient_catalogs_count", validSelected.Count, AmbientModeConstants.MaxCatalogs);
+            AddPillRow(L.T("settings.ambient_catalogs"), catValue, "puzzle", showChevron: true, () =>
+            {
+                if (_availableCatalogs.Count == 0)
+                {
+                    SetStatus(L.T("settings.ambient_catalogs_default"));
+                    return;
+                }
+                OpenAmbientCatalogMultiPicker(validSelected);
+            });
+
+            AddPillRow(L.T("settings.ambient_preview"), string.Empty, "globe", showChevron: true, () =>
+                PreviewAmbientModeRequested?.Invoke());
+        }
+
         AddSectionLabel(L.T("settings.section_system"));
         AddPillRow(L.T("settings.clear_cache"), string.Empty, "gear", showChevron: true, () => ClearCacheRequested?.Invoke());
         AddPillRow(L.T("settings.diagnostics"), string.Empty, "gear", showChevron: true, () => OpenDiagnosticsRequested?.Invoke());
@@ -554,15 +597,157 @@ public sealed class SettingsView : View
         }
     }
 
+    private void OpenAmbientCatalogMultiPicker(List<string> initialSelected)
+    {
+        _returnRowIndex = Math.Max(0, _cards.IndexOf(FocusManager.Instance.GetCurrentFocusView() as NuvioFocusableCard ?? _cards[0]));
+        _inSubPicker = true;
+        _subPickerTitle.Text = $"{L.T("settings.ambient_catalogs")} (máx. {AmbientModeConstants.MaxCatalogs})";
+        _subPickerIcon.ResourceUrl = EnsureOutlineIconSvg("puzzle");
+
+        var selected = new List<string>(initialSelected);
+
+        void RenderChoices(int focusIdx)
+        {
+            _subPickerList.ClearEntries();
+            _subPickerCards.Clear();
+
+            var entries = new List<(string Key, string Title, string Subtitle, bool IsChecked, bool IsClear)>();
+            entries.Add(("__clear__", L.T("settings.ambient_catalogs_clear"), L.T("settings.ambient_catalogs_default"), selected.Count == 0, true));
+            foreach (var c in _availableCatalogs)
+            {
+                bool isSel = selected.Any(k => string.Equals(k, c.Key, StringComparison.OrdinalIgnoreCase));
+                entries.Add((c.Key, c.Title, c.Source, isSel, false));
+            }
+
+            for (int i = 0; i < entries.Count; i++)
+            {
+                var entry = entries[i];
+                var holder = new View { Size = new Size(940, 114), BackgroundColor = Color.Transparent };
+                var card = new NuvioFocusableCard(
+                    width: 820f, height: 92f,
+                    normalBackground: NuvioThemeTokens.FromHex("#737690", 0.56f),
+                    focusedBackground: NuvioThemeTokens.FromHex("#F2F2F7"),
+                    focusRingColor: Color.Transparent,
+                    cornerRadius: 22f, focusedScale: 1.04f, borderless: true, enableDepthShadow: false)
+                {
+                    Position = new Position(48, 11)
+                };
+                holder.Add(card);
+
+                var titleLbl = new TextLabel
+                {
+                    Position = new Position(28, 16),
+                    Size = new Size(680, 32),
+                    Text = entry.Title,
+                    FontFamily = NuvioThemeTokens.PrimaryFontFamily,
+                    PixelSize = 24f,
+                    TextColor = Color.White,
+                    VerticalAlignment = VerticalAlignment.Center,
+                    Ellipsis = true
+                };
+                NuvioUiComponents.ApplyFontWeight(titleLbl, "bold");
+                card.Add(titleLbl);
+
+                var subLbl = new TextLabel
+                {
+                    Position = new Position(28, 50),
+                    Size = new Size(680, 26),
+                    Text = entry.Subtitle,
+                    FontFamily = NuvioThemeTokens.PrimaryFontFamily,
+                    PixelSize = 18f,
+                    TextColor = new Color(1f, 1f, 1f, 0.72f),
+                    VerticalAlignment = VerticalAlignment.Center,
+                    Ellipsis = true
+                };
+                NuvioUiComponents.ApplyFontWeight(subLbl, "bold");
+                card.Add(subLbl);
+
+                TextLabel? checkLbl = null;
+                if (entry.IsChecked)
+                {
+                    checkLbl = new TextLabel
+                    {
+                        Position = new Position(744, 0),
+                        Size = new Size(52, 92),
+                        Text = "✓",
+                        FontFamily = NuvioThemeTokens.PrimaryFontFamily,
+                        PixelSize = 28f,
+                        TextColor = Color.White,
+                        HorizontalAlignment = HorizontalAlignment.Center,
+                        VerticalAlignment = VerticalAlignment.Center
+                    };
+                    NuvioUiComponents.ApplyFontWeight(checkLbl, "bold");
+                    card.Add(checkLbl);
+                }
+
+                card.FocusGained += (_, _) =>
+                {
+                    holder.RaiseToTop();
+                    titleLbl.TextColor = NuvioThemeTokens.FromHex("#1C1C1E");
+                    subLbl.TextColor = NuvioThemeTokens.FromHex("#48484A");
+                    if (checkLbl is not null) checkLbl.TextColor = NuvioThemeTokens.FromHex("#1C1C1E");
+                };
+                card.FocusLost += (_, _) =>
+                {
+                    titleLbl.TextColor = Color.White;
+                    subLbl.TextColor = new Color(1f, 1f, 1f, 0.72f);
+                    if (checkLbl is not null) checkLbl.TextColor = Color.White;
+                };
+
+                int myIdx = i;
+                card.Activated += (_, _) =>
+                {
+                    if (entry.IsClear)
+                    {
+                        selected.Clear();
+                    }
+                    else
+                    {
+                        int existing = selected.FindIndex(k => string.Equals(k, entry.Key, StringComparison.OrdinalIgnoreCase));
+                        if (existing >= 0)
+                        {
+                            selected.RemoveAt(existing);
+                        }
+                        else if (selected.Count < AmbientModeConstants.MaxCatalogs)
+                        {
+                            selected.Add(entry.Key);
+                        }
+                    }
+
+                    _settings = _settings with { AmbientModeCatalogKeys = new List<string>(selected) };
+                    SettingsChanged?.Invoke(_settings);
+                    RenderChoices(myIdx);
+                };
+
+                _subPickerCards.Add(card);
+                _subPickerList.AddEntry(holder, 114f, card);
+            }
+
+            for (int i = 0; i < _subPickerCards.Count; i++)
+            {
+                _subPickerCards[i].UpFocusableView = i > 0 ? _subPickerCards[i - 1] : _subPickerCards[i];
+                _subPickerCards[i].DownFocusableView = i + 1 < _subPickerCards.Count ? _subPickerCards[i + 1] : _subPickerCards[i];
+                _subPickerCards[i].LeftFocusableView = _subPickerCards[i];
+                _subPickerCards[i].RightFocusableView = _subPickerCards[i];
+            }
+
+            if (_subPickerCards.Count > 0)
+            {
+                FocusManager.Instance.SetCurrentFocusView(_subPickerCards[Math.Clamp(focusIdx, 0, _subPickerCards.Count - 1)]);
+            }
+        }
+
+        _mainContainer.Hide();
+        _subPickerContainer.Show();
+        RenderChoices(0);
+    }
+
     private void CloseSubPicker()
     {
         _inSubPicker = false;
         _subPickerContainer.Hide();
         _mainContainer.Show();
-        if (_cards.Count > 0)
-        {
-            FocusManager.Instance.SetCurrentFocusView(_cards[Math.Clamp(_returnRowIndex, 0, _cards.Count - 1)]);
-        }
+        RebuildRows(keepFocusIndex: true);
     }
 
     private void UpdateSettings(AppUserSettings next)

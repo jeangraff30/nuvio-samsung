@@ -161,6 +161,62 @@ public sealed partial class PocMainShell
         return true;
     }
 
+    public bool HandleAmbientKeyIntercept(int keyCode, bool isDown, bool isUp)
+    {
+        bool consumed = _ambientIdleGuard.ConsumeKeyEvent(keyCode, isDown, isUp, Environment.TickCount64, out bool dismissedNow);
+        if (dismissedNow)
+        {
+            _ambientOverlay.Dismiss();
+            _homeView.SetAutoRotatePaused(false);
+        }
+        return consumed;
+    }
+
+    private bool IsAmbientModeAllowed() =>
+        !_player.IsInPlaybackMode &&
+        !_player.IsInlineTrailerPlaying &&
+        !_homeView.IsInlineTrailerActiveOrLoading &&
+        !_splashOverlay.Visibility &&
+        !_profilePicker.Visibility &&
+        !_welcomeLogin.Visibility &&
+        !_exitDialog.IsOpen &&
+        !_trackingAuthModal.IsOpen;
+
+    private void TryEnterAmbientMode(bool manualTrigger)
+    {
+        if (_ambientOverlay.IsShowing) return;
+        if (!manualTrigger && !IsAmbientModeAllowed()) return;
+
+        var slides = AmbientSlideBuilder.BuildSlides(
+            _currentCatalogRows,
+            _store.Current.Settings.AmbientModeCatalogKeys,
+            _homeView.HeroSpotlights,
+            _enrichedHomeItems,
+            maxSlides: 30);
+
+        if (slides.Count == 0)
+        {
+            if (manualTrigger)
+            {
+                _settingsView.SetStatus("Aguardando catálogos carregarem para iniciar o Modo Ambiente.");
+            }
+            return;
+        }
+
+        StopInlineHeroTrailer();
+        _homeView.SetAutoRotatePaused(true);
+        _ambientIdleGuard.Show();
+        _ambientOverlay.Open(slides);
+    }
+
+    public void DismissAmbientModeIfShowing()
+    {
+        if (!_ambientOverlay.IsShowing && !_ambientIdleGuard.IsShowing) return;
+        _ambientIdleGuard.Dismiss(Environment.TickCount64);
+        _ambientOverlay.Dismiss();
+        _homeView.SetAutoRotatePaused(false);
+    }
+
     public void RecordRemoteKey(RemoteKeyRecord record)
     {
         _recentKeys.Insert(0, record);

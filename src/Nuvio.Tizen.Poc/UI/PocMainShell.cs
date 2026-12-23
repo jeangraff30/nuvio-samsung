@@ -99,6 +99,9 @@ public sealed partial class PocMainShell : IDisposable
     private readonly PersonDetailView _personDetailView;
     private readonly PosterOptionsOverlay _posterOptions;
     private readonly PlayerOverlayView _playerOverlay;
+    private readonly AmbientModeOverlay _ambientOverlay;
+    private readonly AmbientIdleGuard _ambientIdleGuard = new(Environment.TickCount64);
+    private readonly global::Tizen.NUI.Timer _ambientIdleTimer;
     private readonly View _playTransitionCurtain;
     private readonly View _playTransitionSpinner;
     private Animation? _playTransitionAnim;
@@ -426,6 +429,7 @@ public sealed partial class PocMainShell : IDisposable
         _settingsView.OpenAccountRequested += () => ShowSection(ActiveScreen.Account, moveFocusToContent: true);
         _settingsView.OpenAddonsRequested += () => ShowSection(ActiveScreen.Addons, moveFocusToContent: true);
         _settingsView.OpenDiagnosticsRequested += OpenDiagnosticsScreen;
+        _settingsView.PreviewAmbientModeRequested += () => TryEnterAmbientMode(manualTrigger: true);
         _settingsView.TraktConnectRequested += () => _ = StartTraktAuthFlowAsync();
         _settingsView.TraktSyncRequested += () => _ = SyncTraktNowAsync(showToast: true);
         _settingsView.TraktDisconnectRequested += () => _ = DisconnectTraktAsync();
@@ -698,6 +702,21 @@ public sealed partial class PocMainShell : IDisposable
         };
         _root.Add(_playerOverlay);
 
+        _ambientOverlay = new AmbientModeOverlay(_imageCache);
+        _root.Add(_ambientOverlay);
+
+        _ambientIdleTimer = new global::Tizen.NUI.Timer(5000u);
+        _ambientIdleTimer.Tick += (_, _) =>
+        {
+            var cfg = _store.Current.Settings;
+            if (_ambientIdleGuard.ShouldTrigger(Environment.TickCount64, cfg.AmbientModeEnabled, cfg.AmbientModeTimeoutMinutes, IsAmbientModeAllowed()))
+            {
+                TryEnterAmbientMode(manualTrigger: false);
+            }
+            return true;
+        };
+        _ambientIdleTimer.Start();
+
         // Cortina preta estilo Nuvio TV ao clicar em Reproduzir (apenas fundo preto + spinner Nuvio centralizado)
         _playTransitionCurtain = new View
         {
@@ -888,6 +907,7 @@ public sealed partial class PocMainShell : IDisposable
     public void Dispose()
     {
         if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
+        try { _ambientIdleTimer.Stop(); _ambientIdleTimer.Dispose(); } catch { }
         CancelTvLoginPolling();
         _catalogCts?.Cancel();
         _catalogCts?.Dispose();
