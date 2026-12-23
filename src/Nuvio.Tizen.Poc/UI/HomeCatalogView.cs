@@ -84,10 +84,13 @@ public sealed class HomeCatalogView : View
     private int _activeHeaderRowIdx = -1;
 
     private readonly PosterImageCache _imageCache;
-    private readonly View _heroBackdropPrevHost;
-    private readonly ImageView _heroBackdropPrev;
-    private readonly View _heroBackdropHost;
-    private readonly ImageView _heroBackdrop;
+    private readonly View _heroBackdropLayer;
+    private View _heroActiveHost;
+    private ImageView _heroActiveImg;
+    private View _heroStandbyHost;
+    private ImageView _heroStandbyImg;
+    private int _heroSlideGen;
+    private global::Tizen.NUI.Timer? _heroSlideFallbackTimer;
     private Animation? _heroCrossfadeAnim;
     private readonly View _heroLeftScrim;
     private readonly View _heroBottomScrim;
@@ -177,40 +180,49 @@ public sealed class HomeCatalogView : View
         BackgroundColor = NuvioThemeTokens.SlateBackground;
         ClippingMode = ClippingModeType.ClipToBoundingBox;
 
-        // 1. Full-Screen Edge-to-Edge Nuvio TV Hero Backdrop (dual-host wrappers so PosterImageCache
-        //    layout adjustments inside the ImageView NEVER reset the horizontal slide / vertical shift!)
-        _heroBackdropPrevHost = new View
+        // 1. Full-Screen Edge-to-Edge Nuvio TV Hero Backdrop (ping-pong dual-host inside _heroBackdropLayer
+        //    so vertical scroll / trailer fade act on the single layer and horizontal slide waits for GPU ResourceReady!)
+        _heroBackdropLayer = new View
         {
             Position = new Position(0, 0),
             Size = new Size(NuvioThemeTokens.ViewportWidth, NuvioThemeTokens.ViewportHeight),
             BackgroundColor = Color.Transparent,
             ClippingMode = ClippingModeType.ClipToBoundingBox
         };
-        _heroBackdropPrev = new ImageView
-        {
-            Position = new Position(0, 0),
-            Size = new Size(NuvioThemeTokens.ViewportWidth, NuvioThemeTokens.ViewportHeight),
-            FittingMode = FittingModeType.ScaleToFill
-        };
-        _heroBackdropPrevHost.Add(_heroBackdropPrev);
-        _heroBackdropPrevHost.Hide();
-        Add(_heroBackdropPrevHost);
+        Add(_heroBackdropLayer);
 
-        _heroBackdropHost = new View
+        _heroStandbyHost = new View
         {
             Position = new Position(0, 0),
             Size = new Size(NuvioThemeTokens.ViewportWidth, NuvioThemeTokens.ViewportHeight),
             BackgroundColor = Color.Transparent,
             ClippingMode = ClippingModeType.ClipToBoundingBox
         };
-        _heroBackdrop = new ImageView
+        _heroStandbyImg = new ImageView
         {
             Position = new Position(0, 0),
             Size = new Size(NuvioThemeTokens.ViewportWidth, NuvioThemeTokens.ViewportHeight),
             FittingMode = FittingModeType.ScaleToFill
         };
-        _heroBackdropHost.Add(_heroBackdrop);
-        Add(_heroBackdropHost);
+        _heroStandbyHost.Add(_heroStandbyImg);
+        _heroStandbyHost.Hide();
+        _heroBackdropLayer.Add(_heroStandbyHost);
+
+        _heroActiveHost = new View
+        {
+            Position = new Position(0, 0),
+            Size = new Size(NuvioThemeTokens.ViewportWidth, NuvioThemeTokens.ViewportHeight),
+            BackgroundColor = Color.Transparent,
+            ClippingMode = ClippingModeType.ClipToBoundingBox
+        };
+        _heroActiveImg = new ImageView
+        {
+            Position = new Position(0, 0),
+            Size = new Size(NuvioThemeTokens.ViewportWidth, NuvioThemeTokens.ViewportHeight),
+            FittingMode = FittingModeType.ScaleToFill
+        };
+        _heroActiveHost.Add(_heroActiveImg);
+        _heroBackdropLayer.Add(_heroActiveHost);
 
         _heroLeftScrim = PlayerVisualHelper.CreateHorizontalGradient(
             0f, 0f, 1100f, NuvioThemeTokens.ViewportHeight,
@@ -456,34 +468,38 @@ public sealed class HomeCatalogView : View
         {
             try
             {
+                _heroSlideGen++;
+                _heroSlideFallbackTimer?.Stop();
+                _heroSlideFallbackTimer?.Dispose();
+                _heroSlideFallbackTimer = null;
                 _heroCrossfadeAnim?.Stop();
-                _heroBackdropPrevHost.Hide();
-                _heroBackdropPrevHost.PositionX = 0f;
+                _heroStandbyHost.Hide();
+                _heroStandbyHost.PositionX = 0f;
             }
             catch { /* ignore */ }
 
             BackgroundColor = Color.Transparent;
-            _heroBackdropHost.PositionX = 0f;
+            _heroActiveHost.PositionX = 0f;
             try
             {
                 _heroTrailerFadeAnim = new Animation(340)
                 {
                     DefaultAlphaFunction = new AlphaFunction(AlphaFunction.BuiltinFunctions.EaseOutSine)
                 };
-                _heroTrailerFadeAnim.AnimateTo(_heroBackdropHost, "Opacity", 0.0f);
+                _heroTrailerFadeAnim.AnimateTo(_heroBackdropLayer, "Opacity", 0.0f);
                 _heroTrailerFadeAnim.Play();
             }
             catch
             {
-                _heroBackdropHost.Opacity = 0.0f;
+                _heroBackdropLayer.Opacity = 0.0f;
             }
         }
         else
         {
             // Restaura fundo e capa opacos IMEDIATAMENTE antes de desligar o vídeo nativo (zero vazamento da TV!)
             BackgroundColor = NuvioThemeTokens.SlateBackground;
-            _heroBackdropHost.PositionX = 0f;
-            _heroBackdropHost.Opacity = _heroStage == HeroScrollStage.Collapsed ? 0.0f : 1.0f;
+            _heroActiveHost.PositionX = 0f;
+            _heroBackdropLayer.Opacity = _heroStage == HeroScrollStage.Collapsed ? 0.0f : 1.0f;
         }
     }
 
@@ -1056,12 +1072,11 @@ public sealed class HomeCatalogView : View
             _rowsBackdrop.PositionY = useSplit ? SplitRowsY : 0f;
             _rowsBackdrop.Opacity = 1.0f;
             _heroContentLayer.PositionY = heroShift;
-            _heroBackdropPrevHost.PositionY = heroShift;
-            _heroBackdropHost.PositionY = heroShift;
+            _heroBackdropLayer.PositionY = heroShift;
             _heroLeftScrim.PositionY = heroShift;
             _heroBottomScrim.PositionY = 680f + heroShift;
             _heroContentLayer.Opacity = heroOp;
-            _heroBackdropHost.Opacity = heroOp;
+            _heroBackdropLayer.Opacity = heroOp;
             _heroLeftScrim.Opacity = heroOp;
             _heroBottomScrim.Opacity = heroOp;
             _rowsList.ScrollToIndex(targetRow, animate: false);
@@ -1609,102 +1624,8 @@ private void AddContinueWatchingRow(List<WatchProgressEntry> items)
         return clean.Length <= 135 ? clean : clean[..132].TrimEnd() + "...";
     }
 
-    private void ApplyHeroItem(CatalogItem item, bool animate, int slideDirection = 1)
+    private void ApplyHeroTextContent(CatalogItem item)
     {
-        _activeHeroItem = item;
-        float dir = slideDirection >= 0 ? 1f : -1f;
-
-        var bgUrl = !string.IsNullOrWhiteSpace(item.Background) ? item.Background : item.Poster;
-        bool backdropChanged = !string.IsNullOrWhiteSpace(bgUrl) && !string.Equals(bgUrl, _lastHeroUrl, StringComparison.OrdinalIgnoreCase);
-
-        if (backdropChanged)
-        {
-            var prevUrl = _heroBackdrop.ResourceUrl;
-            var prevPixelArea = _heroBackdrop.PixelArea;
-            _lastHeroUrl = bgUrl!;
-            if (animate && !string.IsNullOrWhiteSpace(prevUrl))
-            {
-                try
-                {
-                    _heroCrossfadeAnim?.Stop();
-                    _heroCrossfadeAnim?.Dispose();
-
-                    // Copia a imagem e o recorte atual para o host anterior (sem ser sobrescrito pelo ImageCache!)
-                    _heroBackdropPrev.PixelArea = prevPixelArea;
-                    _heroBackdropPrev.ResourceUrl = prevUrl;
-                    _heroBackdropPrev.Opacity = 1.0f;
-                    _heroBackdropPrevHost.Position = new Position(0f, _heroBackdropHost.PositionY);
-                    _heroBackdropPrevHost.Opacity = _heroBackdropHost.Opacity;
-                    _heroBackdropPrevHost.Show();
-
-                    // Slide horizontal completo da capa de fundo (1920px direita->esquerda ou esquerda->direita)
-                    // + fade puro na logo/título/descrição (sem deslocar o texto)
-                    float slideW = NuvioThemeTokens.ViewportWidth;
-                    _heroBackdropHost.Position = new Position(dir * slideW, _heroBackdropHost.PositionY);
-                    _heroBackdropHost.Opacity = 1.0f;
-                    _imageCache.LoadInto(_heroBackdrop, bgUrl, isBackdrop: true);
-
-                    _heroTextGroup.PositionX = 0f;
-                    _heroTextGroup.Opacity = 0f;
-
-                    _heroCrossfadeAnim = new Animation(560)
-                    {
-                        DefaultAlphaFunction = new AlphaFunction(new Vector2(0.22f, 1.0f), new Vector2(0.36f, 1.0f))
-                    };
-                    _heroCrossfadeAnim.AnimateTo(_heroBackdropPrevHost, "PositionX", -dir * slideW);
-                    _heroCrossfadeAnim.AnimateTo(_heroBackdropHost, "PositionX", 0.0f);
-                    _heroCrossfadeAnim.AnimateTo(_heroTextGroup, "Opacity", 1.0f, 90, 420);
-                    _heroCrossfadeAnim.Finished += (_, _) =>
-                    {
-                        _heroBackdropPrevHost.Hide();
-                        _heroBackdropPrevHost.PositionX = 0f;
-                    };
-                    _heroCrossfadeAnim.Play();
-                }
-                catch
-                {
-                    _heroBackdropPrevHost.Hide();
-                    _heroBackdropPrevHost.PositionX = 0f;
-                    _heroBackdropHost.PositionX = 0f;
-                    _heroBackdropHost.Opacity = 1f;
-                    _heroTextGroup.PositionX = 0f;
-                    _heroTextGroup.Opacity = 1f;
-                    _imageCache.LoadInto(_heroBackdrop, bgUrl, isBackdrop: true);
-                }
-            }
-            else
-            {
-                _heroBackdropPrevHost.Hide();
-                _heroBackdropPrevHost.PositionX = 0f;
-                _heroBackdropHost.PositionX = 0f;
-                _heroBackdropHost.Opacity = 1f;
-                _heroTextGroup.PositionX = 0f;
-                _heroTextGroup.Opacity = 1f;
-                _imageCache.LoadInto(_heroBackdrop, bgUrl, isBackdrop: true);
-            }
-        }
-        else if (animate)
-        {
-            try
-            {
-                _heroCrossfadeAnim?.Stop();
-                _heroCrossfadeAnim?.Dispose();
-                _heroTextGroup.PositionX = 0f;
-                _heroTextGroup.Opacity = 0f;
-                _heroCrossfadeAnim = new Animation(380)
-                {
-                    DefaultAlphaFunction = new AlphaFunction(new Vector2(0.22f, 1.0f), new Vector2(0.36f, 1.0f))
-                };
-                _heroCrossfadeAnim.AnimateTo(_heroTextGroup, "Opacity", 1.0f);
-                _heroCrossfadeAnim.Play();
-            }
-            catch
-            {
-                _heroTextGroup.PositionX = 0f;
-                _heroTextGroup.Opacity = 1f;
-            }
-        }
-
         if (!string.IsNullOrWhiteSpace(item.Logo))
         {
             _heroLogo.Show();
@@ -1725,6 +1646,185 @@ private void AddContinueWatchingRow(List<WatchProgressEntry> items)
         _heroOverview.Text = item.Description ?? string.Empty;
 
         UpdateHeroLibraryIcon();
+    }
+
+    private void CancelPendingHeroSlide()
+    {
+        try
+        {
+            _heroSlideFallbackTimer?.Stop();
+            _heroSlideFallbackTimer?.Dispose();
+            _heroSlideFallbackTimer = null;
+        }
+        catch { /* ignore */ }
+        try
+        {
+            _heroCrossfadeAnim?.Stop();
+            _heroCrossfadeAnim?.Dispose();
+            _heroCrossfadeAnim = null;
+        }
+        catch { /* ignore */ }
+        _heroActiveHost.Position = new Position(0f, 0f);
+        _heroActiveHost.Opacity = 1f;
+        _heroActiveHost.Show();
+        _heroStandbyHost.Hide();
+        _heroStandbyHost.Position = new Position(0f, 0f);
+    }
+
+    private void ApplyHeroItem(CatalogItem item, bool animate, int slideDirection = 1)
+    {
+        _activeHeroItem = item;
+        float dir = slideDirection >= 0 ? 1f : -1f;
+
+        var bgUrl = !string.IsNullOrWhiteSpace(item.Background) ? item.Background : item.Poster;
+        bool backdropChanged = !string.IsNullOrWhiteSpace(bgUrl) && !string.Equals(bgUrl, _lastHeroUrl, StringComparison.OrdinalIgnoreCase);
+
+        if (backdropChanged)
+        {
+            bool hasCurrentBackdrop = !string.IsNullOrWhiteSpace(_heroActiveImg.ResourceUrl);
+            _lastHeroUrl = bgUrl!;
+
+            if (animate && hasCurrentBackdrop)
+            {
+                int gen = ++_heroSlideGen;
+                CancelPendingHeroSlide();
+
+                // Carrega a NOVA foto no buffer standby fora da tela e só dispara o slide "meio a meio"
+                // quando a textura nova já estiver decodificada na GPU (ResourceReady), sem trocar foto no final!
+                var standbyImg = _heroStandbyImg;
+                var standbyHost = _heroStandbyHost;
+                float slideW = NuvioThemeTokens.ViewportWidth;
+
+                // Posiciona o standby em (0,0) ATRÁS da foto atual para o DALi nunca adiar o decode por culling;
+                // assim que o ResourceReady disparar na GPU, move para ±1920 e desliza "meio a meio"!
+                standbyHost.Position = new Position(0f, 0f);
+                standbyHost.Opacity = 1.0f;
+                standbyHost.Show();
+                _heroActiveHost.RaiseToTop();
+                try { standbyImg.ResourceUrl = string.Empty; } catch { }
+
+                bool started = false;
+                EventHandler<ImageView.ResourceReadyEventArgs>? onReady = null;
+
+                void BeginSlideNow()
+                {
+                    if (started) return;
+                    started = true;
+                    try { standbyImg.ResourceReady -= onReady; } catch { }
+                    try
+                    {
+                        _heroSlideFallbackTimer?.Stop();
+                        _heroSlideFallbackTimer?.Dispose();
+                        _heroSlideFallbackTimer = null;
+                    }
+                    catch { }
+                    if (gen != _heroSlideGen || _inlineTrailerActive) return;
+
+                    var outgoingHost = _heroActiveHost;
+                    var incomingHost = _heroStandbyHost;
+                    (_heroActiveHost, _heroStandbyHost) = (_heroStandbyHost, _heroActiveHost);
+                    (_heroActiveImg, _heroStandbyImg) = (_heroStandbyImg, _heroActiveImg);
+
+                    ApplyHeroTextContent(item);
+
+                    try
+                    {
+                        outgoingHost.Position = new Position(0f, 0f);
+                        outgoingHost.Opacity = 1.0f;
+                        outgoingHost.Show();
+
+                        incomingHost.Position = new Position(dir * slideW, 0f);
+                        incomingHost.Opacity = 1.0f;
+                        incomingHost.Show();
+                        incomingHost.RaiseToTop();
+
+                        _heroTextGroup.PositionX = 0f;
+                        _heroTextGroup.Opacity = 0f;
+
+                        _heroCrossfadeAnim?.Stop();
+                        _heroCrossfadeAnim?.Dispose();
+                        _heroCrossfadeAnim = new Animation(580)
+                        {
+                            DefaultAlphaFunction = new AlphaFunction(new Vector2(0.22f, 1.0f), new Vector2(0.36f, 1.0f))
+                        };
+                        _heroCrossfadeAnim.AnimateTo(outgoingHost, "PositionX", -dir * slideW);
+                        _heroCrossfadeAnim.AnimateTo(incomingHost, "PositionX", 0.0f);
+                        _heroCrossfadeAnim.AnimateTo(_heroTextGroup, "Opacity", 1.0f, 110, 420);
+                        _heroCrossfadeAnim.Finished += (_, _) =>
+                        {
+                            if (gen == _heroSlideGen)
+                            {
+                                outgoingHost.Hide();
+                                outgoingHost.PositionX = 0f;
+                            }
+                        };
+                        _heroCrossfadeAnim.Play();
+                    }
+                    catch
+                    {
+                        outgoingHost.Hide();
+                        outgoingHost.PositionX = 0f;
+                        incomingHost.PositionX = 0f;
+                        incomingHost.Opacity = 1f;
+                        _heroTextGroup.PositionX = 0f;
+                        _heroTextGroup.Opacity = 1f;
+                    }
+                }
+
+                onReady = (_, _) => BeginSlideNow();
+                standbyImg.ResourceReady += onReady;
+                _imageCache.LoadInto(standbyImg, bgUrl, isBackdrop: true);
+
+                if (standbyImg.LoadingStatus == ImageView.LoadingStatusType.Ready && !string.IsNullOrEmpty(standbyImg.ResourceUrl))
+                {
+                    BeginSlideNow();
+                }
+                else
+                {
+                    var fallback = new global::Tizen.NUI.Timer(1200u);
+                    _heroSlideFallbackTimer = fallback;
+                    fallback.Tick += (_, _) =>
+                    {
+                        fallback.Stop();
+                        BeginSlideNow();
+                        return false;
+                    };
+                    fallback.Start();
+                }
+                return;
+            }
+
+            _heroSlideGen++;
+            CancelPendingHeroSlide();
+            _heroTextGroup.PositionX = 0f;
+            _heroTextGroup.Opacity = 1f;
+            _imageCache.LoadInto(_heroActiveImg, bgUrl, isBackdrop: true);
+            ApplyHeroTextContent(item);
+            return;
+        }
+
+        ApplyHeroTextContent(item);
+        if (animate)
+        {
+            try
+            {
+                _heroCrossfadeAnim?.Stop();
+                _heroCrossfadeAnim?.Dispose();
+                _heroTextGroup.PositionX = 0f;
+                _heroTextGroup.Opacity = 0f;
+                _heroCrossfadeAnim = new Animation(380)
+                {
+                    DefaultAlphaFunction = new AlphaFunction(new Vector2(0.22f, 1.0f), new Vector2(0.36f, 1.0f))
+                };
+                _heroCrossfadeAnim.AnimateTo(_heroTextGroup, "Opacity", 1.0f);
+                _heroCrossfadeAnim.Play();
+            }
+            catch
+            {
+                _heroTextGroup.PositionX = 0f;
+                _heroTextGroup.Opacity = 1f;
+            }
+        }
     }
 
     private void UpdateHeroLibraryIcon()
@@ -1917,12 +2017,11 @@ private void AddContinueWatchingRow(List<WatchProgressEntry> items)
             _heroTransitionAnim.AnimateTo(_rowsBackdrop, "PositionY", rowsBackdropY);
             _heroTransitionAnim.AnimateTo(_rowsBackdrop, "Opacity", rowsBackdropOpacity);
             _heroTransitionAnim.AnimateTo(_heroContentLayer, "PositionY", heroShiftY);
-            _heroTransitionAnim.AnimateTo(_heroBackdropPrevHost, "PositionY", heroShiftY);
-            _heroTransitionAnim.AnimateTo(_heroBackdropHost, "PositionY", heroShiftY);
+            _heroTransitionAnim.AnimateTo(_heroBackdropLayer, "PositionY", heroShiftY);
             _heroTransitionAnim.AnimateTo(_heroLeftScrim, "PositionY", heroShiftY);
             _heroTransitionAnim.AnimateTo(_heroBottomScrim, "PositionY", 680f + heroShiftY);
             _heroTransitionAnim.AnimateTo(_heroContentLayer, "Opacity", heroOpacity);
-            _heroTransitionAnim.AnimateTo(_heroBackdropHost, "Opacity", heroOpacity);
+            _heroTransitionAnim.AnimateTo(_heroBackdropLayer, "Opacity", heroOpacity);
             _heroTransitionAnim.AnimateTo(_heroLeftScrim, "Opacity", heroOpacity);
             _heroTransitionAnim.AnimateTo(_heroBottomScrim, "Opacity", heroOpacity);
             _heroTransitionAnim.Play();
@@ -1933,12 +2032,11 @@ private void AddContinueWatchingRow(List<WatchProgressEntry> items)
             _rowsBackdrop.PositionY = rowsBackdropY;
             _rowsBackdrop.Opacity = rowsBackdropOpacity;
             _heroContentLayer.PositionY = heroShiftY;
-            _heroBackdropPrevHost.PositionY = heroShiftY;
-            _heroBackdropHost.PositionY = heroShiftY;
+            _heroBackdropLayer.PositionY = heroShiftY;
             _heroLeftScrim.PositionY = heroShiftY;
             _heroBottomScrim.PositionY = 680f + heroShiftY;
             _heroContentLayer.Opacity = heroOpacity;
-            _heroBackdropHost.Opacity = heroOpacity;
+            _heroBackdropLayer.Opacity = heroOpacity;
             _heroLeftScrim.Opacity = heroOpacity;
             _heroBottomScrim.Opacity = heroOpacity;
         }

@@ -94,15 +94,16 @@ public sealed class PersonDetailView : View
         _avatarPhoto.Hide();
         _avatarCircle.Add(_avatarPhoto);
 
-        // 2. Actor Name + Biography
+        // 2. Actor Name + Biography (altura 78px garante folga total para Inter Bold 48px sem colapsar para "...")
         _nameLabel = new TextLabel
         {
-            Position = new Position(724, 96),
-            Size = new Size(880, 58),
+            Position = new Position(724, 82),
+            Size = new Size(920, 78),
             Text = string.Empty,
             FontFamily = NuvioThemeTokens.PrimaryFontFamily,
             PixelSize = 48f,
             TextColor = Color.White,
+            MultiLine = false,
             VerticalAlignment = VerticalAlignment.Center,
             Ellipsis = true
         };
@@ -119,7 +120,7 @@ public sealed class PersonDetailView : View
             focusedScale: 1.02f,
             borderless: true)
         {
-            Position = new Position(712, 162)
+            Position = new Position(712, 168)
         };
         _bioLabel = new TextLabel
         {
@@ -201,7 +202,7 @@ public sealed class PersonDetailView : View
         _bioModalTitle = new TextLabel
         {
             Position = new Position(56, 42),
-            Size = new Size(888, 46),
+            Size = new Size(888, 56),
             Text = string.Empty,
             FontFamily = NuvioThemeTokens.PrimaryFontFamily,
             PixelSize = 32f,
@@ -407,7 +408,7 @@ public sealed class PersonDetailView : View
 
         const float padX = 56f;
         const float padTop = 42f;
-        const float titleH = 46f;
+        const float titleH = 56f;
         const float titleGap = 16f;
         const float padBottom = 44f;
         const float maxBoxH = 820f;
