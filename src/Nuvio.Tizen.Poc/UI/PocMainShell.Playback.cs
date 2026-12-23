@@ -1153,6 +1153,17 @@ public sealed partial class PocMainShell
             return;
         }
 
+        NextEpisodeResolution nextEpRes = default;
+        if (isCompletedSnapshot && req.Season is > 0 && req.Episode is > 0 && _currentMeta is not null && _currentMeta.Videos.Count > 0)
+        {
+            var reqSeriesKey = WatchProgressEntry.NormalizeContentKey(req.ContentId);
+            var metaSeriesKey = WatchProgressEntry.NormalizeContentKey(!string.IsNullOrWhiteSpace(_currentMeta.ImdbId) ? _currentMeta.ImdbId : _currentMeta.Id);
+            if (string.Equals(reqSeriesKey, metaSeriesKey, StringComparison.OrdinalIgnoreCase))
+            {
+                nextEpRes = _currentMeta.TryResolveNextAiredEpisode(req.Season.Value, req.Episode.Value);
+            }
+        }
+
         var entry = new WatchProgressEntry
         {
             ProgressKey = key,
@@ -1168,7 +1179,14 @@ public sealed partial class PocMainShell
             EpisodeTitle = req.EpisodeSubtitle,
             PositionMs = positionMs,
             DurationMs = durationMs,
-            LastWatchedMs = nowMs
+            LastWatchedMs = nowMs,
+            NextUpVerifiedSeason = nextEpRes.HasKnownCatalog ? req.Season : null,
+            NextUpVerifiedEpisode = nextEpRes.HasKnownCatalog ? req.Episode : null,
+            HasNextAiredEpisode = nextEpRes.HasKnownCatalog ? nextEpRes.HasNextEpisode : null,
+            NextAiredSeason = nextEpRes.HasKnownCatalog && nextEpRes.HasNextEpisode ? nextEpRes.NextSeason : null,
+            NextAiredEpisode = nextEpRes.HasKnownCatalog && nextEpRes.HasNextEpisode ? nextEpRes.NextEpisode : null,
+            NextAiredVideoId = nextEpRes.HasKnownCatalog && nextEpRes.HasNextEpisode ? nextEpRes.NextVideoId : null,
+            NextAiredEpisodeTitle = nextEpRes.HasKnownCatalog && nextEpRes.HasNextEpisode ? nextEpRes.NextEpisodeTitle : null
         };
 
         WatchedItemEntry? completedItem = null;
@@ -1268,6 +1286,12 @@ public sealed partial class PocMainShell
         var title = !string.IsNullOrWhiteSpace(req?.Title)
             ? req!.Title
             : (_currentMeta?.Name ?? contentId);
+        NextEpisodeResolution nextEpRes = default;
+        if (season is > 0 && episode is > 0 && _currentMeta is not null && _currentMeta.Videos.Count > 0)
+        {
+            nextEpRes = _currentMeta.TryResolveNextAiredEpisode(season.Value, episode.Value);
+        }
+
         var entry = new WatchProgressEntry
         {
             ProgressKey = key,
@@ -1283,6 +1307,13 @@ public sealed partial class PocMainShell
             Season = season,
             Episode = episode,
             EpisodeTitle = req?.EpisodeSubtitle ?? _currentEpisode?.Title ?? existingProg?.EpisodeTitle,
+            NextUpVerifiedSeason = nextEpRes.HasKnownCatalog ? season : null,
+            NextUpVerifiedEpisode = nextEpRes.HasKnownCatalog ? episode : null,
+            HasNextAiredEpisode = nextEpRes.HasKnownCatalog ? nextEpRes.HasNextEpisode : null,
+            NextAiredSeason = nextEpRes.HasKnownCatalog && nextEpRes.HasNextEpisode ? nextEpRes.NextSeason : null,
+            NextAiredEpisode = nextEpRes.HasKnownCatalog && nextEpRes.HasNextEpisode ? nextEpRes.NextEpisode : null,
+            NextAiredVideoId = nextEpRes.HasKnownCatalog && nextEpRes.HasNextEpisode ? nextEpRes.NextVideoId : null,
+            NextAiredEpisodeTitle = nextEpRes.HasKnownCatalog && nextEpRes.HasNextEpisode ? nextEpRes.NextEpisodeTitle : null,
             PositionMs = durationMs,
             DurationMs = durationMs,
             LastWatchedMs = nowMs

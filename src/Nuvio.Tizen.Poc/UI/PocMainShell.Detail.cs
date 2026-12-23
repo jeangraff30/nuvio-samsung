@@ -296,6 +296,7 @@ public sealed partial class PocMainShell
 
             ct.ThrowIfCancellationRequested();
             _currentMeta = meta;
+            ReconcileSeriesNextUpFromMeta(meta);
             _currentRecommendations = new List<CatalogItem>();
             _postPlayRecsFetchStarted = false;
 

@@ -69,6 +69,13 @@ public sealed record WatchProgressEntry
     public long LastWatchedMs { get; init; }
 
     public bool IsNextUp { get; init; }
+    public int? NextUpVerifiedSeason { get; init; }
+    public int? NextUpVerifiedEpisode { get; init; }
+    public bool? HasNextAiredEpisode { get; init; }
+    public int? NextAiredSeason { get; init; }
+    public int? NextAiredEpisode { get; init; }
+    public string? NextAiredVideoId { get; init; }
+    public string? NextAiredEpisodeTitle { get; init; }
 
     public double ProgressFraction =>
         DurationMs > 0 ? Math.Clamp((double)PositionMs / DurationMs, 0.0, 1.0) : 0.0;
@@ -103,7 +110,7 @@ public sealed record WatchProgressEntry
         }
     }
 
-    private static string NormalizeContentKey(string? rawId)
+    public static string NormalizeContentKey(string? rawId)
     {
         var raw = rawId?.Trim() ?? string.Empty;
         if (string.IsNullOrEmpty(raw)) return string.Empty;
@@ -153,7 +160,8 @@ public sealed record WatchProgressEntry
         IEnumerable<WatchProgressEntry> entries,
         Func<WatchProgressEntry, bool>? predicate = null,
         int maxCount = 20,
-        IEnumerable<WatchedItemEntry>? watchedItems = null)
+        IEnumerable<WatchedItemEntry>? watchedItems = null,
+        Func<string, int, int, NextEpisodeResolution>? nextEpisodeResolver = null)
     {
         var watchedByKey = new Dictionary<string, List<WatchedItemEntry>>(StringComparer.OrdinalIgnoreCase);
         if (watchedItems is not null)
@@ -294,6 +302,53 @@ public sealed record WatchProgressEntry
 
                 int nextS = furthestS;
                 int nextE = furthestE + 1;
+                string? nextVideoId = null;
+                string? nextEpTitle = null;
+
+                // 1. Consulta resolvedor em memória (se fornecido) para validar se realmente existe próximo episódio lançado
+                bool resolvedByCatalog = false;
+                if (nextEpisodeResolver is not null)
+                {
+                    var res = nextEpisodeResolver(key, furthestS, furthestE);
+                    if (res.HasKnownCatalog)
+                    {
+                        if (!res.HasNextEpisode)
+                        {
+                            // Série finalizada ou sem novo episódio lançado: NÃO exibir episódio fantasma no Continue Assistindo!
+                            continue;
+                        }
+                        nextS = res.NextSeason;
+                        nextE = res.NextEpisode;
+                        nextVideoId = res.NextVideoId;
+                        nextEpTitle = res.NextEpisodeTitle;
+                        resolvedByCatalog = true;
+                    }
+                }
+
+                // 2. Consulta metadado persistido para (furthestS, furthestE) evitando flash de Ep N+1 após reiniciar o app
+                if (!resolvedByCatalog)
+                {
+                    var verifiedEntry = list.FirstOrDefault(e =>
+                        e.HasNextAiredEpisode.HasValue &&
+                        e.NextUpVerifiedSeason == furthestS &&
+                        e.NextUpVerifiedEpisode == furthestE);
+
+                    if (verifiedEntry is not null)
+                    {
+                        if (verifiedEntry.HasNextAiredEpisode == false)
+                        {
+                            continue;
+                        }
+                        if (verifiedEntry.NextAiredSeason is > 0 && verifiedEntry.NextAiredEpisode is > 0)
+                        {
+                            nextS = verifiedEntry.NextAiredSeason.Value;
+                            nextE = verifiedEntry.NextAiredEpisode.Value;
+                            nextVideoId = verifiedEntry.NextAiredVideoId;
+                            nextEpTitle = verifiedEntry.NextAiredEpisodeTitle;
+                        }
+                    }
+                }
+
                 candidates.Add(template with
                 {
                     Name = richName,
@@ -301,10 +356,10 @@ public sealed record WatchProgressEntry
                     Backdrop = richBackdrop,
                     Logo = richLogo,
                     ProgressKey = BuildProgressKey(template.ContentId, nextS, nextE),
-                    VideoId = BuildNextEpisodeVideoId(template, nextS, nextE),
+                    VideoId = !string.IsNullOrWhiteSpace(nextVideoId) ? nextVideoId! : BuildNextEpisodeVideoId(template, nextS, nextE),
                     Season = nextS,
                     Episode = nextE,
-                    EpisodeTitle = null,
+                    EpisodeTitle = nextEpTitle,
                     PositionMs = 0,
                     DurationMs = 0,
                     LastWatchedMs = Math.Max(furthestTs, template.LastWatchedMs),
@@ -753,7 +808,66 @@ public sealed record MetaDetail
     public List<TrailerVideoItem> Trailers { get; init; } = new();
     public List<EpisodeItem> Videos { get; init; } = new();
     public string AddonBaseUrl { get; init; } = string.Empty;
+
+    /// <summary>
+    /// Resolve o próximo episódio já lançado após (currentSeason, currentEpisode).
+    /// Se a lista de episódios for conhecida e não houver episódio posterior lançado (ex.: fim da série no ep 40),
+    /// retorna HasKnownCatalog=true e HasNextEpisode=false para ocultar a série do Continue Assistindo.
+    /// </summary>
+    public NextEpisodeResolution TryResolveNextAiredEpisode(int currentSeason, int currentEpisode)
+    {
+        if (currentSeason <= 0 || currentEpisode <= 0 || Videos.Count == 0)
+        {
+            return new NextEpisodeResolution(HasKnownCatalog: false, HasNextEpisode: false, 0, 0);
+        }
+
+        bool anyRegularEpisode = false;
+        EpisodeItem? bestNext = null;
+
+        foreach (var v in Videos)
+        {
+            if (v.Season <= 0 || v.Episode <= 0) continue;
+            anyRegularEpisode = true;
+
+            if (!v.IsReleased) continue;
+            bool isAfter = v.Season > currentSeason || (v.Season == currentSeason && v.Episode > currentEpisode);
+            if (!isAfter) continue;
+
+            if (bestNext is null ||
+                v.Season < bestNext.Season ||
+                (v.Season == bestNext.Season && v.Episode < bestNext.Episode))
+            {
+                bestNext = v;
+            }
+        }
+
+        if (!anyRegularEpisode)
+        {
+            return new NextEpisodeResolution(HasKnownCatalog: false, HasNextEpisode: false, 0, 0);
+        }
+
+        if (bestNext is null)
+        {
+            return new NextEpisodeResolution(HasKnownCatalog: true, HasNextEpisode: false, 0, 0);
+        }
+
+        return new NextEpisodeResolution(
+            HasKnownCatalog: true,
+            HasNextEpisode: true,
+            NextSeason: bestNext.Season,
+            NextEpisode: bestNext.Episode,
+            NextVideoId: string.IsNullOrWhiteSpace(bestNext.Id) ? null : bestNext.Id,
+            NextEpisodeTitle: string.IsNullOrWhiteSpace(bestNext.Title) ? null : bestNext.Title);
+    }
 }
+
+public readonly record struct NextEpisodeResolution(
+    bool HasKnownCatalog,
+    bool HasNextEpisode,
+    int NextSeason,
+    int NextEpisode,
+    string? NextVideoId = null,
+    string? NextEpisodeTitle = null);
 
 public sealed record ExternalSubtitleItem
 {
