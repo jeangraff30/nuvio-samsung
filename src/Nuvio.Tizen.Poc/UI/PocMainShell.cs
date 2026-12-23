@@ -811,10 +811,11 @@ public sealed partial class PocMainShell : IDisposable
 
     private long _detailGeneration;
 
-    private (int AddedWatched, int AddedLibrary) MergeTrackingSnapshot(TrackingSyncSnapshot snap)
+    private (int AddedWatched, int AddedLibrary, int AddedPlayback) MergeTrackingSnapshot(TrackingSyncSnapshot snap)
     {
         int addedW = 0;
         int addedL = 0;
+        int addedP = 0;
         _store.Update(prev =>
         {
             var watchedSet = prev.WatchedItems
@@ -844,9 +845,39 @@ public sealed partial class PocMainShell : IDisposable
                 }
             }
 
-            return prev with { WatchedItems = nextWatched, LibraryItems = nextLib };
+            var progByKey = new Dictionary<string, WatchProgressEntry>(StringComparer.OrdinalIgnoreCase);
+            foreach (var existing in prev.WatchProgress)
+            {
+                progByKey[existing.ProgressKey] = existing;
+            }
+            foreach (var pb in snap.PlaybackProgress)
+            {
+                if (!progByKey.TryGetValue(pb.ProgressKey, out var cur) || pb.LastWatchedMs > cur.LastWatchedMs)
+                {
+                    progByKey[pb.ProgressKey] = cur is not null
+                        ? pb with
+                        {
+                            Poster = cur.Poster ?? pb.Poster,
+                            Backdrop = cur.Backdrop ?? pb.Backdrop,
+                            Logo = cur.Logo ?? pb.Logo,
+                            DurationMs = cur.DurationMs > 0 ? cur.DurationMs : pb.DurationMs,
+                            PositionMs = cur.DurationMs > 0 && pb.DurationMs > 0
+                                ? (long)Math.Round(cur.DurationMs * ((double)pb.PositionMs / pb.DurationMs))
+                                : pb.PositionMs
+                        }
+                        : pb;
+                    addedP++;
+                }
+            }
+
+            var nextProg = progByKey.Values
+                .OrderByDescending(p => p.LastWatchedMs)
+                .Take(100)
+                .ToList();
+
+            return prev with { WatchedItems = nextWatched, LibraryItems = nextLib, WatchProgress = nextProg };
         });
-        return (addedW, addedL);
+        return (addedW, addedL, addedP);
     }
 
     public void Dispose()

@@ -225,15 +225,16 @@ public sealed partial class PocMainShell
         }
 
         var snap = await _trakt.PullSyncSnapshotAsync(session).ConfigureAwait(false);
-        var (addedWatched, addedLib) = MergeTrackingSnapshot(snap);
-        NuvioDiagnosticsLog.Write("SYNC", $"Trakt sync: +{addedWatched} assistidos, +{addedLib} biblioteca");
+        var (addedWatched, addedLib, addedPb) = MergeTrackingSnapshot(snap);
+        NuvioDiagnosticsLog.Write("SYNC", $"Trakt sync: +{addedWatched} assistidos, +{addedLib} biblioteca, +{addedPb} em andamento");
+        if (addedPb > 0) _ = EnrichContinueWatchingMetadataAsync();
         if (showToast)
         {
             UiThreadDispatcher.Post(() =>
             {
                 PushHomeDataToUi(_loadedManifests.Count);
                 RefreshLibraryView();
-                _settingsView.SetStatus($"Trakt sincronizado: +{addedWatched} assistidos, +{addedLib} na biblioteca.");
+                _settingsView.SetStatus($"Trakt sincronizado: +{addedWatched} assistidos, +{addedLib} biblioteca, +{addedPb} em andamento.");
             });
         }
     }
@@ -244,15 +245,16 @@ public sealed partial class PocMainShell
         if (session is null || !session.IsAuthenticated) return;
 
         var snap = await _simkl.PullSyncSnapshotAsync(session).ConfigureAwait(false);
-        var (addedWatched, addedLib) = MergeTrackingSnapshot(snap);
-        NuvioDiagnosticsLog.Write("SYNC", $"Simkl sync: +{addedWatched} assistidos, +{addedLib} biblioteca");
+        var (addedWatched, addedLib, addedPb) = MergeTrackingSnapshot(snap);
+        NuvioDiagnosticsLog.Write("SYNC", $"Simkl sync: +{addedWatched} assistidos, +{addedLib} biblioteca, +{addedPb} em andamento");
+        if (addedPb > 0) _ = EnrichContinueWatchingMetadataAsync();
         if (showToast)
         {
             UiThreadDispatcher.Post(() =>
             {
                 PushHomeDataToUi(_loadedManifests.Count);
                 RefreshLibraryView();
-                _settingsView.SetStatus($"Simkl sincronizado: +{addedWatched} assistidos, +{addedLib} na biblioteca.");
+                _settingsView.SetStatus($"Simkl sincronizado: +{addedWatched} assistidos, +{addedLib} biblioteca, +{addedPb} em andamento.");
             });
         }
     }

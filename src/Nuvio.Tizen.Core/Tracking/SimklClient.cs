@@ -547,6 +547,75 @@ public sealed class SimklClient
         }
         catch { /* ignore */ }
 
+        // Em paridade com SimklSyncRemote.fetchPlayback() do Android: puxa posições em andamento (/sync/playback)
+        try
+        {
+            using var pbReq = CreateRequest(HttpMethod.Get, "/sync/playback", session.AccessToken, null);
+            using var pbResp = await _http.SendAsync(pbReq, ct).ConfigureAwait(false);
+            if (pbResp.IsSuccessStatusCode)
+            {
+                var pbArr = JsonNode.Parse(await pbResp.Content.ReadAsStringAsync(ct).ConfigureAwait(false)) as JsonArray;
+                if (pbArr is not null)
+                {
+                    foreach (var node in pbArr.OfType<JsonObject>())
+                    {
+                        double progress = node["progress"]?.GetValue<double?>() ?? 0.0;
+                        if (progress < 1.0 || progress >= 95.0) continue;
+
+                        long pausedAt = ParseIsoToMs(node["paused_at"]?.GetValue<string>());
+                        var type = node["type"]?.GetValue<string>() ?? string.Empty;
+
+                        if (type.Equals("episode", StringComparison.OrdinalIgnoreCase) &&
+                            node["episode"] is JsonObject ep &&
+                            (node["show"] as JsonObject ?? node["anime"] as JsonObject) is { } showObj)
+                        {
+                            var id = ExtractPrimaryId(showObj["ids"] as JsonObject);
+                            int sNum = ep["season"]?.GetValue<int?>() ?? 1;
+                            int eNum = ep["episode"]?.GetValue<int?>() ?? ep["number"]?.GetValue<int?>() ?? 0;
+                            if (string.IsNullOrWhiteSpace(id) || sNum <= 0 || eNum <= 0) continue;
+
+                            long estDurMs = 45L * 60_000L;
+                            long posMs = (long)Math.Round(estDurMs * (progress / 100.0));
+                            snapshot.PlaybackProgress.Add(new WatchProgressEntry
+                            {
+                                ProgressKey = WatchProgressEntry.BuildProgressKey(id, sNum, eNum),
+                                ContentId = id,
+                                ContentType = "series",
+                                VideoId = $"{id}:{sNum}:{eNum}",
+                                Name = showObj["title"]?.GetValue<string>() ?? id,
+                                Season = sNum,
+                                Episode = eNum,
+                                EpisodeTitle = ep["title"]?.GetValue<string>(),
+                                PositionMs = posMs,
+                                DurationMs = estDurMs,
+                                LastWatchedMs = pausedAt
+                            });
+                        }
+                        else if (node["movie"] is JsonObject movieObj)
+                        {
+                            var id = ExtractPrimaryId(movieObj["ids"] as JsonObject);
+                            if (string.IsNullOrWhiteSpace(id)) continue;
+
+                            long estDurMs = 110L * 60_000L;
+                            long posMs = (long)Math.Round(estDurMs * (progress / 100.0));
+                            snapshot.PlaybackProgress.Add(new WatchProgressEntry
+                            {
+                                ProgressKey = WatchProgressEntry.BuildProgressKey(id, null, null),
+                                ContentId = id,
+                                ContentType = "movie",
+                                VideoId = id,
+                                Name = movieObj["title"]?.GetValue<string>() ?? id,
+                                PositionMs = posMs,
+                                DurationMs = estDurMs,
+                                LastWatchedMs = pausedAt
+                            });
+                        }
+                    }
+                }
+            }
+        }
+        catch { /* ignore */ }
+
         return snapshot;
     }
 

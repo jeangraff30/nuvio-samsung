@@ -3,6 +3,7 @@ using System.Net.Http.Headers;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using Nuvio.Tizen.Core.Diagnostics;
 using Nuvio.Tizen.Core.Models;
 
 namespace Nuvio.Tizen.Core.Tracking;
@@ -27,22 +28,32 @@ public sealed record TrackingSyncSnapshot
 {
     public List<WatchedItemEntry> WatchedItems { get; init; } = new();
     public List<LibraryItem> WatchlistItems { get; init; } = new();
+    public List<WatchProgressEntry> PlaybackProgress { get; init; } = new();
 }
 
 /// <summary>
-/// Cliente Trakt v2 convertido do Nuvio Android (TraktAuthService / TraktApi / TraktHistoryService):
-/// - OAuth Device Code (/oauth/device/code, /oauth/device/token, /oauth/token, /oauth/revoke)
-/// - Scrobble (/scrobble/start, /scrobble/pause, /scrobble/stop)
-/// - Sync de assistidos (/sync/watched/*, /sync/history, /sync/history/remove)
-/// - Sync de watchlist/biblioteca (/sync/watchlist, /sync/watchlist/remove)
+/// Cliente Trakt v2 em paridade com o Nuvio Android (TraktAuthService / TraktApi / TraktScrobbleService / TraktSyncRepository):
+/// - OAuth Device Code (/oauth/device/code, /oauth/device/token, /oauth/token, /oauth/revoke) com retry em 429 e tratamento de 409
+/// - Scrobble (/scrobble/start, /scrobble/stop com deduplicação 8s/1.5% e retry 5xx no stop)
+/// - Rate-limit de escrita (1 req/s) compatível com a política do Trakt
+/// - Sync completo: assistidos (/sync/watched/*), watchlist (/sync/watchlist) e progresso em andamento (/sync/playback/*)
 /// </summary>
 public sealed class TraktClient
 {
     private const string BaseUrl = "https://api.trakt.tv";
+    private const int MinWriteIntervalMs = 1000;
     private readonly HttpClient _http;
     private readonly string _clientId;
     private readonly string _clientSecret;
     private readonly SemaphoreSlim _refreshLock = new(1, 1);
+    private readonly SemaphoreSlim _writeLock = new(1, 1);
+    private long _lastWriteTicks;
+
+    private readonly object _scrobbleLock = new();
+    private string? _lastScrobbleAction;
+    private string? _lastScrobbleKey;
+    private double _lastScrobbleProgress;
+    private long _lastScrobbleTicks;
 
     public TraktClient(HttpClient httpClient, string clientId, string clientSecret)
     {
@@ -52,31 +63,55 @@ public sealed class TraktClient
     }
 
     public bool IsConfigured => !string.IsNullOrWhiteSpace(_clientId);
+    public bool HasClientSecret => !string.IsNullOrWhiteSpace(_clientSecret);
 
     public async Task<TraktDeviceCodeInfo?> RequestDeviceCodeAsync(CancellationToken ct = default)
     {
         if (!IsConfigured) return null;
 
         var payload = JsonSerializer.Serialize(new { client_id = _clientId });
-        using var req = CreateRequest(HttpMethod.Post, "/oauth/device/code", null, payload);
-        using var resp = await _http.SendAsync(req, ct).ConfigureAwait(false);
-        if (!resp.IsSuccessStatusCode) return null;
-
-        var root = JsonNode.Parse(await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false))?.AsObject();
-        if (root is null) return null;
-
-        var deviceCode = root["device_code"]?.GetValue<string>() ?? string.Empty;
-        var userCode = root["user_code"]?.GetValue<string>() ?? string.Empty;
-        if (string.IsNullOrWhiteSpace(deviceCode) || string.IsNullOrWhiteSpace(userCode)) return null;
-
-        return new TraktDeviceCodeInfo
+        HttpResponseMessage? resp = null;
+        for (int attempt = 0; attempt < 2; attempt++)
         {
-            DeviceCode = deviceCode,
-            UserCode = userCode,
-            VerificationUrl = root["verification_url"]?.GetValue<string>() ?? "https://trakt.tv/activate",
-            ExpiresInSeconds = root["expires_in"]?.GetValue<int>() ?? 600,
-            PollIntervalSeconds = Math.Max(5, root["interval"]?.GetValue<int>() ?? 5)
-        };
+            using var req = CreateRequest(HttpMethod.Post, "/oauth/device/code", null, payload);
+            resp = await _http.SendAsync(req, ct).ConfigureAwait(false);
+            if ((int)resp.StatusCode == 429 && attempt == 0)
+            {
+                int retrySec = resp.Headers.RetryAfter?.Delta is { } d ? (int)Math.Ceiling(d.TotalSeconds) : 2;
+                if (retrySec is >= 1 and <= 10)
+                {
+                    resp.Dispose();
+                    await Task.Delay(retrySec * 1000, ct).ConfigureAwait(false);
+                    continue;
+                }
+            }
+            break;
+        }
+
+        using (resp)
+        {
+            if (resp is null || !resp.IsSuccessStatusCode)
+            {
+                NuvioDiagnosticsLog.Write("SYNC", $"Trakt /oauth/device/code falhou HTTP {(int?)resp?.StatusCode}");
+                return null;
+            }
+
+            var root = JsonNode.Parse(await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false))?.AsObject();
+            if (root is null) return null;
+
+            var deviceCode = root["device_code"]?.GetValue<string>() ?? string.Empty;
+            var userCode = root["user_code"]?.GetValue<string>() ?? string.Empty;
+            if (string.IsNullOrWhiteSpace(deviceCode) || string.IsNullOrWhiteSpace(userCode)) return null;
+
+            return new TraktDeviceCodeInfo
+            {
+                DeviceCode = deviceCode,
+                UserCode = userCode,
+                VerificationUrl = root["verification_url"]?.GetValue<string>() ?? "https://trakt.tv/activate",
+                ExpiresInSeconds = root["expires_in"]?.GetValue<int>() ?? 600,
+                PollIntervalSeconds = Math.Max(5, root["interval"]?.GetValue<int>() ?? 5)
+            };
+        }
     }
 
     public async Task<TraktPollResult> PollDeviceTokenAsync(string deviceCode, CancellationToken ct = default)
@@ -103,10 +138,16 @@ public sealed class TraktClient
         int status = (int)resp.StatusCode;
         if (status == 400) return new TraktPollResult { Status = "pending" };
         if (status == 404 || status == 410) return new TraktPollResult { Status = "expired" };
+        if (status == 409) return new TraktPollResult { Status = "expired", ErrorMessage = "Código já utilizado." };
         if (status == 418) return new TraktPollResult { Status = "denied" };
         if (status == 429) return new TraktPollResult { Status = "slow_down" };
         if (!resp.IsSuccessStatusCode)
         {
+            if (status is 401 or 403 && !HasClientSecret)
+            {
+                NuvioDiagnosticsLog.Write("SYNC", $"Trakt /oauth/device/token HTTP {status}: NuvioTraktClientSecret não configurado.");
+                return new TraktPollResult { Status = "failed", ErrorMessage = $"HTTP {status} (configure NuvioTraktClientSecret)" };
+            }
             return new TraktPollResult { Status = "failed", ErrorMessage = $"HTTP {status}" };
         }
 
@@ -229,9 +270,18 @@ public sealed class TraktClient
         if (ids.Count == 0) return false;
 
         double clamped = Math.Clamp(Math.Round(progressPercent, 1), 0.0, 100.0);
+        var normalizedAction = string.Equals(action, "start", StringComparison.OrdinalIgnoreCase) ? "start" : "stop";
+        var itemKey = $"{contentType}:{contentId}:{season ?? 0}:{episode ?? 0}";
+
+        if (ShouldSkipDuplicateScrobble(normalizedAction, itemKey, clamped))
+        {
+            return true;
+        }
+
         var body = new JsonObject
         {
-            ["progress"] = clamped
+            ["progress"] = clamped,
+            ["app_version"] = "0.0.1"
         };
 
         bool isSeries = contentType.Equals("series", StringComparison.OrdinalIgnoreCase) && season is > 0 && episode is > 0;
@@ -249,15 +299,91 @@ public sealed class TraktClient
             body["movie"] = new JsonObject { ["ids"] = ids };
         }
 
+        // Em paridade com TraktScrobbleService.kt do Android:
+        // "pause" e "stop" usam /scrobble/stop (o Trakt grava o ponto de retomada em /sync/playback quando < 80% e scrobbla quando >= 80%)
+        // com até 2 retries para erros 5xx/rede no encerramento.
+        int maxAttempts = normalizedAction == "stop" ? 3 : 1;
+        for (int attempt = 0; attempt < maxAttempts; attempt++)
+        {
+            try
+            {
+                using var resp = await SendWriteAsync(HttpMethod.Post, $"/scrobble/{normalizedAction}", session.AccessToken, body.ToJsonString(), ct).ConfigureAwait(false);
+                if (resp.IsSuccessStatusCode || resp.StatusCode == HttpStatusCode.Conflict)
+                {
+                    RecordScrobbleStamp(normalizedAction, itemKey, clamped);
+                    return true;
+                }
+                int code = (int)resp.StatusCode;
+                if (code >= 500 && attempt + 1 < maxAttempts)
+                {
+                    await Task.Delay(code is 502 or 503 or 504 ? 2000 : 1000, ct).ConfigureAwait(false);
+                    continue;
+                }
+                return false;
+            }
+            catch (OperationCanceledException)
+            {
+                throw;
+            }
+            catch
+            {
+                if (attempt + 1 < maxAttempts)
+                {
+                    await Task.Delay(1000, ct).ConfigureAwait(false);
+                    continue;
+                }
+                return false;
+            }
+        }
+        return false;
+    }
+
+    private bool ShouldSkipDuplicateScrobble(string action, string itemKey, double progress)
+    {
+        lock (_scrobbleLock)
+        {
+            if (_lastScrobbleKey is null) return false;
+            long elapsed = Environment.TickCount64 - _lastScrobbleTicks;
+            if (elapsed >= 8_000) return false;
+            if (action == "stop" && _lastScrobbleAction == "start" && string.Equals(_lastScrobbleKey, itemKey, StringComparison.OrdinalIgnoreCase))
+            {
+                return false;
+            }
+            return string.Equals(_lastScrobbleAction, action, StringComparison.OrdinalIgnoreCase) &&
+                   string.Equals(_lastScrobbleKey, itemKey, StringComparison.OrdinalIgnoreCase) &&
+                   Math.Abs(_lastScrobbleProgress - progress) <= 1.5;
+        }
+    }
+
+    private void RecordScrobbleStamp(string action, string itemKey, double progress)
+    {
+        lock (_scrobbleLock)
+        {
+            _lastScrobbleAction = action;
+            _lastScrobbleKey = itemKey;
+            _lastScrobbleProgress = progress;
+            _lastScrobbleTicks = Environment.TickCount64;
+        }
+    }
+
+    private async Task<HttpResponseMessage> SendWriteAsync(HttpMethod method, string path, string accessToken, string jsonBody, CancellationToken ct)
+    {
+        await _writeLock.WaitAsync(ct).ConfigureAwait(false);
         try
         {
-            using var req = CreateRequest(HttpMethod.Post, $"/scrobble/{action}", session.AccessToken, body.ToJsonString());
-            using var resp = await _http.SendAsync(req, ct).ConfigureAwait(false);
-            return resp.IsSuccessStatusCode || resp.StatusCode == HttpStatusCode.Conflict;
+            long elapsed = Environment.TickCount64 - _lastWriteTicks;
+            if (_lastWriteTicks > 0 && elapsed < MinWriteIntervalMs)
+            {
+                await Task.Delay((int)(MinWriteIntervalMs - elapsed), ct).ConfigureAwait(false);
+            }
+            using var req = CreateRequest(method, path, accessToken, jsonBody);
+            var resp = await _http.SendAsync(req, ct).ConfigureAwait(false);
+            _lastWriteTicks = Environment.TickCount64;
+            return resp;
         }
-        catch
+        finally
         {
-            return false;
+            _writeLock.Release();
         }
     }
 
@@ -278,8 +404,7 @@ public sealed class TraktClient
         var path = watched ? "/sync/history" : "/sync/history/remove";
         try
         {
-            using var req = CreateRequest(HttpMethod.Post, path, session.AccessToken, body.ToJsonString());
-            using var resp = await _http.SendAsync(req, ct).ConfigureAwait(false);
+            using var resp = await SendWriteAsync(HttpMethod.Post, path, session.AccessToken, body.ToJsonString(), ct).ConfigureAwait(false);
             return resp.IsSuccessStatusCode;
         }
         catch
@@ -311,8 +436,7 @@ public sealed class TraktClient
         var path = add ? "/sync/watchlist" : "/sync/watchlist/remove";
         try
         {
-            using var req = CreateRequest(HttpMethod.Post, path, session.AccessToken, body.ToJsonString());
-            using var resp = await _http.SendAsync(req, ct).ConfigureAwait(false);
+            using var resp = await SendWriteAsync(HttpMethod.Post, path, session.AccessToken, body.ToJsonString(), ct).ConfigureAwait(false);
             return resp.IsSuccessStatusCode;
         }
         catch
@@ -329,13 +453,88 @@ public sealed class TraktClient
         var moviesTask = PullWatchedMoviesAsync(session.AccessToken, ct);
         var showsTask = PullWatchedShowsAsync(session.AccessToken, ct);
         var watchlistTask = PullWatchlistAsync(session.AccessToken, ct);
+        var playbackMoviesTask = PullPlaybackAsync(session.AccessToken, "movies", ct);
+        var playbackEpsTask = PullPlaybackAsync(session.AccessToken, "episodes", ct);
 
-        await Task.WhenAll(moviesTask, showsTask, watchlistTask).ConfigureAwait(false);
+        await Task.WhenAll(moviesTask, showsTask, watchlistTask, playbackMoviesTask, playbackEpsTask).ConfigureAwait(false);
 
         snapshot.WatchedItems.AddRange(moviesTask.Result);
         snapshot.WatchedItems.AddRange(showsTask.Result);
         snapshot.WatchlistItems.AddRange(watchlistTask.Result);
+        snapshot.PlaybackProgress.AddRange(playbackMoviesTask.Result);
+        snapshot.PlaybackProgress.AddRange(playbackEpsTask.Result);
         return snapshot;
+    }
+
+    private async Task<List<WatchProgressEntry>> PullPlaybackAsync(string accessToken, string playbackType, CancellationToken ct)
+    {
+        var list = new List<WatchProgressEntry>();
+        try
+        {
+            using var req = CreateRequest(HttpMethod.Get, $"/sync/playback/{playbackType}?limit=50", accessToken, null);
+            using var resp = await _http.SendAsync(req, ct).ConfigureAwait(false);
+            if (!resp.IsSuccessStatusCode) return list;
+
+            var arr = JsonNode.Parse(await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false)) as JsonArray;
+            if (arr is null) return list;
+
+            foreach (var node in arr.OfType<JsonObject>())
+            {
+                double progress = node["progress"]?.GetValue<double?>() ?? 0.0;
+                if (progress < 1.0 || progress >= 95.0) continue;
+
+                long pausedAt = ParseIsoToMs(node["paused_at"]?.GetValue<string>());
+                var type = node["type"]?.GetValue<string>() ?? string.Empty;
+
+                if (type.Equals("episode", StringComparison.OrdinalIgnoreCase) &&
+                    node["show"] is JsonObject show &&
+                    node["episode"] is JsonObject ep)
+                {
+                    var id = ExtractPrimaryId(show["ids"] as JsonObject);
+                    int sNum = ep["season"]?.GetValue<int?>() ?? 0;
+                    int eNum = ep["number"]?.GetValue<int?>() ?? 0;
+                    if (string.IsNullOrWhiteSpace(id) || sNum <= 0 || eNum <= 0) continue;
+
+                    long estDurMs = 45L * 60_000L;
+                    long posMs = (long)Math.Round(estDurMs * (progress / 100.0));
+                    list.Add(new WatchProgressEntry
+                    {
+                        ProgressKey = WatchProgressEntry.BuildProgressKey(id, sNum, eNum),
+                        ContentId = id,
+                        ContentType = "series",
+                        VideoId = $"{id}:{sNum}:{eNum}",
+                        Name = show["title"]?.GetValue<string>() ?? id,
+                        Season = sNum,
+                        Episode = eNum,
+                        EpisodeTitle = ep["title"]?.GetValue<string>(),
+                        PositionMs = posMs,
+                        DurationMs = estDurMs,
+                        LastWatchedMs = pausedAt
+                    });
+                }
+                else if (node["movie"] is JsonObject movie)
+                {
+                    var id = ExtractPrimaryId(movie["ids"] as JsonObject);
+                    if (string.IsNullOrWhiteSpace(id)) continue;
+
+                    long estDurMs = 110L * 60_000L;
+                    long posMs = (long)Math.Round(estDurMs * (progress / 100.0));
+                    list.Add(new WatchProgressEntry
+                    {
+                        ProgressKey = WatchProgressEntry.BuildProgressKey(id, null, null),
+                        ContentId = id,
+                        ContentType = "movie",
+                        VideoId = id,
+                        Name = movie["title"]?.GetValue<string>() ?? id,
+                        PositionMs = posMs,
+                        DurationMs = estDurMs,
+                        LastWatchedMs = pausedAt
+                    });
+                }
+            }
+        }
+        catch { /* ignore */ }
+        return list;
     }
 
     private async Task<string?> FetchUsernameAsync(string accessToken, CancellationToken ct)
@@ -553,10 +752,13 @@ public sealed class TraktClient
     private static string? ExtractPrimaryId(JsonObject? ids)
     {
         if (ids is null) return null;
-        var imdb = ids["imdb"]?.GetValue<string>();
+        var imdb = ids["imdb"]?.ToString()?.Trim();
         if (!string.IsNullOrWhiteSpace(imdb)) return imdb;
-        var tmdb = ids["tmdb"]?.GetValue<long?>();
-        if (tmdb is > 0) return $"tmdb:{tmdb.Value}";
+        var tmdbRaw = ids["tmdb"]?.ToString()?.Trim();
+        if (!string.IsNullOrWhiteSpace(tmdbRaw) && long.TryParse(tmdbRaw, out long tmdbVal) && tmdbVal > 0)
+        {
+            return $"tmdb:{tmdbVal}";
+        }
         return null;
     }
 
