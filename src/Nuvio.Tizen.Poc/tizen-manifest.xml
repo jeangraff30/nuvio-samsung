@@ -2,7 +2,7 @@
 <manifest xmlns="http://tizen.org/ns/packages"
           api-version="9"
           package="com.nuvio.tv.tizen"
-          version="0.0.1">
+          version="0.1.0">
   <profile name="common" />
   <ui-application appid="com.nuvio.tv.tizen"
                   exec="Nuvio.Tizen.Poc.dll"
