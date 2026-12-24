@@ -2203,8 +2203,9 @@ public sealed class PlayerOverlayView : View
 
         try
         {
-            float scaleX = NuvioThemeTokens.ViewportWidth / Math.Max(1, frame.CanvasWidth);
-            float scaleY = NuvioThemeTokens.ViewportHeight / Math.Max(1, frame.CanvasHeight);
+            // Cast explícito para float: evita divisão inteira (1920 / 1280 == 1 em vez de 1.5f!)
+            float scaleX = (float)NuvioThemeTokens.ViewportWidth / Math.Max(1, frame.CanvasWidth);
+            float scaleY = (float)NuvioThemeTokens.ViewportHeight / Math.Max(1, frame.CanvasHeight);
 
             if (frame.Band0 is { } b0 && b0.ByteCount > 0 && b0.Width > 0 && b0.Height > 0)
             {
