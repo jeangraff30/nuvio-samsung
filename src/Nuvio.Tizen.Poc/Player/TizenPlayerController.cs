@@ -5,6 +5,7 @@ using Nuvio.Tizen.Core.Models;
 using Nuvio.Tizen.Core.Proxy;
 using Nuvio.Tizen.Core.Streams;
 using Nuvio.Tizen.Core.Subtitles;
+using Nuvio.Tizen.Core.Utils;
 using Nuvio.Tizen.Poc.Theme;
 using Nuvio.Tizen.Poc.UI;
 using Tizen.Multimedia;
@@ -29,8 +30,8 @@ public sealed class TizenPlayerController : IDisposable
         new("Esticar (Stretch)", PlayerDisplayMode.FullScreen, null),
         new("Zoom Suave (1.15x)", PlayerDisplayMode.Roi, 0.065),
         new("Zoom Cinema (1.33x)", PlayerDisplayMode.Roi, 0.125),
-        new("Ajustar Altura", PlayerDisplayMode.OriginalOrFull, null),
-        new("Ajustar Largura", PlayerDisplayMode.OriginalSize, null)
+        new("Ajustar Altura", PlayerDisplayMode.LetterBox, null),
+        new("Ajustar Largura", PlayerDisplayMode.LetterBox, null)
     };
 
     public static readonly float[] PlaybackSpeeds = { 0.25f, 0.5f, 0.75f, 1.0f, 1.25f, 1.5f, 1.75f, 2.0f };
@@ -59,6 +60,7 @@ public sealed class TizenPlayerController : IDisposable
     private StreamPlaybackRequest? _activeRequest;
 
     private int _aspectModeIndex;
+    private bool _effectiveNeedsLetterboxMask = true;
     private float _playbackSpeed = 1.0f;
     private int _bufferingPercent;
     private long _bufferedPositionMs;
@@ -1844,7 +1846,7 @@ public sealed class TizenPlayerController : IDisposable
         UiThreadDispatcher.Post(() =>
         {
             _aspectModeIndex = Math.Clamp(index, 0, AspectModeDefs.Length - 1);
-            ApplyCurrentAspectMode();
+            ApplyCurrentAspectMode(logApplied: true);
             AspectModeChanged?.Invoke(AspectModeDefs[_aspectModeIndex].Label);
             EmitTelemetryNow();
         });
@@ -1855,62 +1857,181 @@ public sealed class TizenPlayerController : IDisposable
         UiThreadDispatcher.Post(() =>
         {
             _aspectModeIndex = (_aspectModeIndex + 1) % AspectModeDefs.Length;
-            ApplyCurrentAspectMode();
+            ApplyCurrentAspectMode(logApplied: true);
             AspectModeChanged?.Invoke(AspectModeDefs[_aspectModeIndex].Label);
             EmitTelemetryNow();
         });
     }
 
-    private void ApplyCurrentAspectMode()
+    private (int Width, int Height) GetDisplayWindowSize()
     {
-        if (_player is null) return;
-        var def = AspectModeDefs[_aspectModeIndex];
         try
         {
-            if (def.RoiInset is { } inset)
+            var sz = _window.WindowSize;
+            if (sz is not null && sz.Width > 0 && sz.Height > 0)
             {
-                _player.DisplaySettings.Mode = PlayerDisplayMode.Roi;
-                _player.SetVideoRoi(BuildScreenAlignedRoi(inset));
+                return (sz.Width, sz.Height);
             }
-            else
+        }
+        catch { /* ignore */ }
+        return (NuvioThemeTokens.ViewportWidth, NuvioThemeTokens.ViewportHeight);
+    }
+
+    private void TryResetVideoRoi()
+    {
+        if (_player is null) return;
+        try
+        {
+            if (_player.State is PlayerState.Ready or PlayerState.Playing or PlayerState.Paused)
             {
-                _player.DisplaySettings.Mode = def.NativeMode;
+                _player.SetVideoRoi(new ScaleRectangle(0.0, 0.0, 1.0, 1.0));
+            }
+        }
+        catch { /* ignore if platform/codec does not support SetVideoRoi */ }
+    }
+
+    private bool TryApplySourceRoiFullScreen(NormalizedVideoRoi roi, int winW, int winH)
+    {
+        if (_player is null) return false;
+        var scaleRect = new ScaleRectangle(roi.X, roi.Y, roi.Width, roi.Height);
+
+        // Caminho 1: FullScreen + SetVideoRoi (crop na origem preenchido na tela inteira)
+        try
+        {
+            _player.DisplaySettings.Mode = PlayerDisplayMode.FullScreen;
+            _player.SetVideoRoi(scaleRect);
+            return true;
+        }
+        catch { /* tentar modo Roi com retângulo de destino explícito */ }
+
+        // Caminho 2: PlayerDisplayMode.Roi COM DisplaySettings.SetRoi(0, 0, winW, winH) explícito + SetVideoRoi
+        try
+        {
+            _player.DisplaySettings.Mode = PlayerDisplayMode.Roi;
+            _player.DisplaySettings.SetRoi(new global::Tizen.Multimedia.Rectangle(0, 0, winW, winH));
+            _player.SetVideoRoi(scaleRect);
+            return true;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    private void ApplyCurrentAspectMode(bool logApplied = false)
+    {
+        var (winW, winH) = GetDisplayWindowSize();
+        TryParseResolution(_resolution, out int vw, out int vh);
+        var strategy = PlayerAspectPlanner.ResolveStrategy(_aspectModeIndex, vw, vh, winW, winH);
+
+        if (_player is null)
+        {
+            _effectiveNeedsLetterboxMask = strategy.Kind == AspectStrategyKind.LetterBox;
+            return;
+        }
+
+        string appliedDesc = "LetterBox";
+        try
+        {
+            switch (strategy.Kind)
+            {
+                case AspectStrategyKind.LetterBox:
+                    TryResetVideoRoi();
+                    _player.DisplaySettings.Mode = PlayerDisplayMode.LetterBox;
+                    _effectiveNeedsLetterboxMask = true;
+                    appliedDesc = "LetterBox";
+                    break;
+
+                case AspectStrategyKind.Stretch:
+                    TryResetVideoRoi();
+                    _player.DisplaySettings.Mode = PlayerDisplayMode.FullScreen;
+                    _effectiveNeedsLetterboxMask = _player.DisplaySettings.Mode != PlayerDisplayMode.FullScreen;
+                    appliedDesc = _player.DisplaySettings.Mode.ToString();
+                    break;
+
+                case AspectStrategyKind.Crop:
+                {
+                    TryResetVideoRoi();
+                    bool cropped = false;
+                    try
+                    {
+                        _player.DisplaySettings.Mode = PlayerDisplayMode.CroppedFull;
+                        cropped = _player.DisplaySettings.Mode == PlayerDisplayMode.CroppedFull;
+                        if (cropped) appliedDesc = "CroppedFull";
+                    }
+                    catch { /* fallback para SetVideoRoi */ }
+
+                    if (!cropped && vw > 0 && vh > 0)
+                    {
+                        var cropRoi = PlayerAspectPlanner.ComputeScreenAlignedSourceRoi(vw, vh, winW, winH, 0.0);
+                        if (TryApplySourceRoiFullScreen(cropRoi, winW, winH))
+                        {
+                            cropped = true;
+                            appliedDesc = $"VideoRoi({cropRoi.X:0.###},{cropRoi.Y:0.###},{cropRoi.Width:0.###}x{cropRoi.Height:0.###})";
+                        }
+                    }
+
+                    if (!cropped)
+                    {
+                        try { _player.DisplaySettings.Mode = PlayerDisplayMode.LetterBox; } catch { /* ignore */ }
+                        _effectiveNeedsLetterboxMask = true;
+                        appliedDesc = "Fallback:LetterBox";
+                    }
+                    else
+                    {
+                        _effectiveNeedsLetterboxMask = false;
+                    }
+                    break;
+                }
+
+                case AspectStrategyKind.Zoom:
+                {
+                    var zoomRoi = PlayerAspectPlanner.ComputeScreenAlignedSourceRoi(vw, vh, winW, winH, strategy.ZoomInset);
+                    if (TryApplySourceRoiFullScreen(zoomRoi, winW, winH))
+                    {
+                        _effectiveNeedsLetterboxMask = false;
+                        appliedDesc = $"ZoomRoi({zoomRoi.X:0.###},{zoomRoi.Y:0.###},{zoomRoi.Width:0.###}x{zoomRoi.Height:0.###})";
+                    }
+                    else
+                    {
+                        // Se o decoder HW não aceitar SetVideoRoi, tenta CroppedFull; se também falhar, mantém tarjas pretas!
+                        bool cropped = false;
+                        try
+                        {
+                            _player.DisplaySettings.Mode = PlayerDisplayMode.CroppedFull;
+                            cropped = _player.DisplaySettings.Mode == PlayerDisplayMode.CroppedFull;
+                        }
+                        catch { /* ignore */ }
+
+                        if (cropped)
+                        {
+                            _effectiveNeedsLetterboxMask = false;
+                            appliedDesc = "Fallback:CroppedFull";
+                        }
+                        else
+                        {
+                            try { _player.DisplaySettings.Mode = PlayerDisplayMode.LetterBox; } catch { /* ignore */ }
+                            _effectiveNeedsLetterboxMask = true;
+                            appliedDesc = "Fallback:LetterBox";
+                        }
+                    }
+                    break;
+                }
             }
         }
         catch
         {
-            try { _player.DisplaySettings.Mode = def.RoiInset.HasValue ? PlayerDisplayMode.CroppedFull : PlayerDisplayMode.LetterBox; } catch { /* ignore */ }
+            try { _player.DisplaySettings.Mode = PlayerDisplayMode.LetterBox; } catch { /* ignore */ }
+            _effectiveNeedsLetterboxMask = true;
+            appliedDesc = "ErrorFallback:LetterBox";
         }
-    }
 
-    private ScaleRectangle BuildScreenAlignedRoi(double inset)
-    {
-        double baseSpan = Math.Clamp(1.0 - inset * 2.0, 0.2, 1.0);
-        double roiW = baseSpan;
-        double roiH = baseSpan;
-
-        if (TryParseResolution(_resolution, out int vw, out int vh))
+        if (logApplied)
         {
-            double screenAspect = (double)NuvioThemeTokens.ViewportWidth / NuvioThemeTokens.ViewportHeight;
-            double videoAspect = (double)vw / vh;
-
-            if (videoAspect > screenAspect + 0.004)
-            {
-                // Ultrawide: recorta a largura proporcionalmente para o ROI ter exatamente 16:9
-                roiH = baseSpan;
-                roiW = Math.Clamp(roiH * (screenAspect / videoAspect), 0.1, 1.0);
-            }
-            else if (videoAspect < screenAspect - 0.004)
-            {
-                // 4:3 / vertical: recorta a altura proporcionalmente para o ROI ter exatamente 16:9
-                roiW = baseSpan;
-                roiH = Math.Clamp(roiW * (videoAspect / screenAspect), 0.1, 1.0);
-            }
+            NuvioDiagnosticsLog.Write(
+                "PLAYER",
+                $"Ajustar tela -> {AspectModeDefs[_aspectModeIndex].Label} (res={_resolution}, win={winW}x{winH}, hw={appliedDesc}, maskBlack={_effectiveNeedsLetterboxMask})");
         }
-
-        double x = Math.Clamp((1.0 - roiW) / 2.0, 0.0, 1.0 - roiW);
-        double y = Math.Clamp((1.0 - roiH) / 2.0, 0.0, 1.0 - roiH);
-        return new ScaleRectangle(x, y, roiW, roiH);
     }
 
     private static bool TryParseResolution(string resolution, out int width, out int height)
@@ -2062,6 +2183,7 @@ public sealed class TizenPlayerController : IDisposable
             SubtitleDelayMs = _subtitleDelayMs,
             AspectModeIndex = _aspectModeIndex,
             DisplayMode = AspectModeDefs[_aspectModeIndex].Label,
+            EffectiveNeedsLetterboxMask = _effectiveNeedsLetterboxMask,
             IsMuted = _isMuted,
             Volume = _volume,
             ReplayGainEnabled = _replayGainEnabled,
@@ -3055,10 +3177,7 @@ public sealed class TizenPlayerController : IDisposable
                         {
                             _resolution = detectedRes;
                             forceEmit = true;
-                            if (AspectModeDefs[_aspectModeIndex].RoiInset.HasValue)
-                            {
-                                ApplyCurrentAspectMode();
-                            }
+                            ApplyCurrentAspectMode();
                         }
                         if (vp.Fps > 0) _fps = vp.Fps;
                         if (vp.BitRate > 0) _videoBitrateKbps = vp.BitRate / 1000;

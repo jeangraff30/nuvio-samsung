@@ -2882,14 +2882,14 @@ public sealed class PlayerOverlayView : View
     {
         const float screenW = NuvioThemeTokens.ViewportWidth;
         const float screenH = NuvioThemeTokens.ViewportHeight;
-        // Borda preta mínima de 2px nos 4 cantos evita qualquer fresta de arredondamento
-        // do scaler de hardware da TV Samsung (ex.: interface da TV vazando na borda direita)
-        const float edgeGuard = 2f;
+        // Borda preta mínima de 3px nos 4 cantos evita qualquer fresta de arredondamento
+        // do scaler de hardware da TV Samsung (ex.: interface da TV vazando na borda em telas 4K)
+        const float edgeGuard = 3f;
 
         if (rawBarH >= 0.5f)
         {
-            // +2px de sobreposição interna evita fresta transparente de subpixel na borda do vídeo
-            float barH = MathF.Min(screenH / 2f, MathF.Ceiling(rawBarH) + 2f);
+            // +3px de sobreposição interna evita fresta transparente de subpixel na borda do vídeo
+            float barH = MathF.Min(screenH / 2f, MathF.Ceiling(rawBarH) + 3f);
             _letterboxTop.Position = new Position(0, 0);
             _letterboxTop.Size = new Size(screenW, barH);
             _letterboxTop.Show();
@@ -2916,7 +2916,7 @@ public sealed class PlayerOverlayView : View
 
         if (rawBarW >= 0.5f)
         {
-            float barW = MathF.Min(screenW / 2f, MathF.Ceiling(rawBarW) + 2f);
+            float barW = MathF.Min(screenW / 2f, MathF.Ceiling(rawBarW) + 3f);
             _letterboxLeft.Position = new Position(0, 0);
             _letterboxLeft.Size = new Size(barW, screenH);
             _letterboxLeft.Show();
@@ -2951,15 +2951,16 @@ public sealed class PlayerOverlayView : View
             return;
         }
 
-        var key = $"{snap.Resolution}|{snap.AspectModeIndex}";
+        var key = $"{snap.Resolution}|{snap.AspectModeIndex}|{(snap.EffectiveNeedsLetterboxMask ? 1 : 0)}";
         if (string.Equals(key, _lastLetterboxKey, StringComparison.Ordinal))
         {
             return;
         }
         _lastLetterboxKey = key;
 
-        // Mesmo nos modos Crop/Stretch/Zoom, mantém borda preta de 2px nas extremidades contra vazamento do compositor
-        if (snap.AspectModeIndex is not (0 or 5 or 6))
+        // Usa o modo REAL aplicado no hardware da TV: se Crop/Zoom caiu em fallback LetterBox,
+        // as tarjas pretas permanecem ativas e a interface da TV NUNCA vaza nas bordas!
+        if (!snap.EffectiveNeedsLetterboxMask)
         {
             ApplyLetterboxMargins(0f, 0f, keepEdgeGuard: true);
             return;
@@ -2971,40 +2972,13 @@ public sealed class PlayerOverlayView : View
             return;
         }
 
-        const float screenW = NuvioThemeTokens.ViewportWidth;
-        const float screenH = NuvioThemeTokens.ViewportHeight;
-
-        // Modo 6 (OriginalSize) com vídeo menor que 1080p exige cobertura nos 4 lados
-        if (snap.AspectModeIndex == 6 && videoW <= screenW && videoH <= screenH)
-        {
-            float rawBarH = (screenH - videoH) / 2f;
-            float rawBarW = (screenW - videoW) / 2f;
-            ApplyLetterboxMargins(rawBarH, rawBarW, keepEdgeGuard: true);
-            return;
-        }
-
-        float screenAspect = screenW / screenH;
-        float videoAspect = (float)videoW / videoH;
-
-        // Tolerância restrita (0.0005f ≈ <0.5px) para cobrir resoluções quase 16:9 (ex.: 854x480, 426x240, 1920x1072)
-        if (MathF.Abs(videoAspect - screenAspect) < 0.0005f)
-        {
-            ApplyLetterboxMargins(0f, 0f, keepEdgeGuard: true);
-            return;
-        }
-
-        if (videoAspect > screenAspect)
-        {
-            // Ultrawide / Cinemascope: tarjas pretas superior e inferior + guarda lateral de 2px
-            float fitH = screenW / videoAspect;
-            ApplyLetterboxMargins((screenH - fitH) / 2f, 0f, keepEdgeGuard: true);
-        }
-        else
-        {
-            // 4:3 / Pillarbox: tarjas pretas esquerda e direita + guarda vertical de 2px
-            float fitW = screenH * videoAspect;
-            ApplyLetterboxMargins(0f, (screenW - fitW) / 2f, keepEdgeGuard: true);
-        }
+        var margins = Nuvio.Tizen.Core.Utils.PlayerAspectPlanner.ComputeLetterboxMargins(
+            videoW,
+            videoH,
+            NuvioThemeTokens.ViewportWidth,
+            NuvioThemeTokens.ViewportHeight,
+            effectiveHasLetterbox: true);
+        ApplyLetterboxMargins(margins.TopBottomPx, margins.LeftRightPx, keepEdgeGuard: true);
     }
 
     private static bool TryParseResolution(string resolution, out int width, out int height)

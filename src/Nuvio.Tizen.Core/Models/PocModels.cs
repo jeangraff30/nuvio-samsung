@@ -124,6 +124,7 @@ public sealed record PlayerTelemetrySnapshot
     public int SubtitleDelayMs { get; init; }
     public int AspectModeIndex { get; init; }
     public string DisplayMode { get; init; } = "Fit (Original)";
+    public bool EffectiveNeedsLetterboxMask { get; init; } = true;
     public bool IsMuted { get; init; }
     public float Volume { get; init; } = 1.0f;
     public bool ReplayGainEnabled { get; init; }
