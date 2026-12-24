@@ -794,8 +794,8 @@ public sealed class NuvioPlayerPopover : View
 
     private NuvioFocusableCard CreateRowButton(PopoverEntry e, float y, float h, int idx, int totalCount)
     {
-        // Concentric inset (16px) matching outer glass radius 46px (inner pill radius 29–34px + 16px) without clipping
-        float w = CardWidth - 32f;
+        // Concentric inset (14px) matching outer circular glass radius 46px (inner pill radius 29–34px + 14px) without clipping
+        float w = CardWidth - 28f;
         var card = new NuvioFocusableCard(
             width: w,
             height: h,
@@ -803,10 +803,10 @@ public sealed class NuvioPlayerPopover : View
             focusedBackground: Color.White,
             focusRingColor: Color.Transparent,
             cornerRadius: h / 2f,
-            focusedScale: 1.02f,
+            focusedScale: 1.015f,
             borderless: true)
         {
-            Position = new Position(16f, y)
+            Position = new Position(14f, y)
         };
 
         TextLabel? checkLbl = null;

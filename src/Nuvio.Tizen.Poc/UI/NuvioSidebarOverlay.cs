@@ -52,26 +52,26 @@ public sealed class NuvioSidebarOverlay : View
         _scrim = NuvioUiComponents.CreateGlassScrim(0.14f);
         Add(_scrim);
 
-        // Universal Nuvio TV Frosted Glass Capsule (concentric radius 48px matching 30–35px inner pills + 14–18px inset)
+        // Universal Nuvio TV Frosted Glass Capsule (pure circular concentric radius 49px = 35px pill + 14px inset)
         _drawer = NuvioUiComponents.CreateFrostedGlassPanel(
             DrawerX, DrawerY, DrawerW, DrawerH,
-            cornerRadius: 48f,
+            cornerRadius: 49f,
             pivotPoint: Position.PivotPointTopLeft,
             borderWidth: 0f);
         Add(_drawer);
 
-        // 1. Top Profile Avatar + Name + Live Clock (borderless: true so no stray border appears!)
+        // 1. Top Profile Avatar + Name + Live Clock (concentric 14px inset matching 49px outer corner!)
         _profileHeaderBtn = new NuvioFocusableCard(
-            width: 326f,
+            width: 340f,
             height: 70f,
             normalBackground: Color.Transparent,
             focusedBackground: Color.White,
             focusRingColor: Color.Transparent,
             cornerRadius: 35f,
-            focusedScale: 1.04f,
+            focusedScale: 1.015f,
             borderless: true)
         {
-            Position = new Position(21, 20)
+            Position = new Position(14, 14)
         };
 
         _profileDot = new View
@@ -320,16 +320,16 @@ public sealed class NuvioSidebarOverlay : View
     private NuvioFocusableCard CreateNavItem(string key, string iconFile, string label, float y, float h, bool isBottom)
     {
         var card = new NuvioFocusableCard(
-            width: 326f,
+            width: 340f,
             height: h,
             normalBackground: Color.Transparent,
             focusedBackground: Color.White,
             focusRingColor: Color.Transparent,
             cornerRadius: h / 2f,
-            focusedScale: 1.04f,
+            focusedScale: 1.015f,
             borderless: true)
         {
-            Position = new Position(21, y)
+            Position = new Position(14, y)
         };
 
         var iconBg = new View

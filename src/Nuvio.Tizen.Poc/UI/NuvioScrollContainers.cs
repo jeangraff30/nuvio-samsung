@@ -293,9 +293,9 @@ public sealed class NuvioVerticalList : View
         {
             if (_scrollAnim is null)
             {
-                _scrollAnim = new Animation(460)
+                _scrollAnim = new Animation(320)
                 {
-                    DefaultAlphaFunction = new AlphaFunction(new Vector2(0.25f, 0.85f), new Vector2(0.25f, 1.0f))
+                    DefaultAlphaFunction = new AlphaFunction(new Vector2(0.22f, 1.0f), new Vector2(0.36f, 1.0f))
                 };
             }
             else

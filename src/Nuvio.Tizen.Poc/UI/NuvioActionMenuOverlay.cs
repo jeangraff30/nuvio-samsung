@@ -35,11 +35,13 @@ public sealed class NuvioActionMenuOverlay : View
         _scrim = NuvioUiComponents.CreateGlassScrim(0.14f);
         Add(_scrim);
 
-        // Concentric glass capsule: inner pills have radius 32px + 14px padding -> outer radius 46px
+        // Exact concentric geometry matching reference photo:
+        // inner pill height = 68px (radius 34px) + uniform 12px padding -> outer circular corner radius = 46px!
         _card = NuvioUiComponents.CreateFrostedGlassPanel(
-            640f, 260f, 396f, 380f,
-            cornerRadius: NuvioUiComponents.GlassPanelCornerRadius,
-            pivotPoint: Position.PivotPointTopLeft);
+            640f, 260f, 392f, 380f,
+            cornerRadius: 46f,
+            pivotPoint: Position.PivotPointTopLeft,
+            borderWidth: 1.0f);
         Add(_card);
 
         _eyebrowLabel = new TextLabel { Size = new Size(0, 0) };
@@ -49,7 +51,7 @@ public sealed class NuvioActionMenuOverlay : View
 
         _buttonsHost = new View
         {
-            Position = new Position(14, 14),
+            Position = new Position(12, 12),
             Size = new Size(368, 340),
             BackgroundColor = Color.Transparent
         };
@@ -68,12 +70,12 @@ public sealed class NuvioActionMenuOverlay : View
 
         ClearButtons();
 
-        const float menuW = 396f;
+        const float menuW = 392f;
         const float itemW = 368f;
-        const float itemH = 64f;
+        const float itemH = 68f;
         const float gap = 6f;
         float hostH = actions.Count * itemH + Math.Max(0, actions.Count - 1) * gap;
-        float totalH = 28f + hostH;
+        float totalH = 24f + hostH;
         _card.SizeHeight = totalH;
         _buttonsHost.SizeHeight = hostH;
 

@@ -19,9 +19,15 @@ namespace Nuvio.Tizen.Poc.UI;
 /// </summary>
 public sealed class DetailView : View
 {
+    private const float Stage1PeekY = 1004f;
+    private const float SeriesHeaderHeight = 244f;
+    private const float MovieHeaderHeightWithTrailers = 196f;
+    private const float MovieHeaderHeightCompact = 152f;
+
     private readonly PosterImageCache _imageCache;
     private readonly ImageView _ambientBackdrop;
     private readonly View _blurVeil;
+    private readonly View _stage2Header;
     private readonly NuvioVerticalList _sectionsList;
     private readonly View _heroLayer;
     private readonly TextLabel _loadingLabel;
@@ -34,6 +40,8 @@ public sealed class DetailView : View
     private bool _inLibrary;
     private bool _isMovieWatched;
     private bool _isScrolledDown;
+    private bool _isStage2Deep;
+    private float _activeStage2HeaderH = SeriesHeaderHeight;
     private Animation? _modeTransitionAnim;
     private Animation? _entryFadeAnim;
     private IReadOnlyDictionary<string, WatchProgressEntry> _progressMap = new Dictionary<string, WatchProgressEntry>();
@@ -122,14 +130,27 @@ public sealed class DetailView : View
             (0.55f, NuvioThemeTokens.FromHex("#121212", 0.44f)),
             (1.0f, NuvioThemeTokens.FromHex("#000000", 0.84f))));
 
-        // Lower scrollable content (Episodes + Centered Logo + Trailers + Related + Cast + Como Assistir — Photo 2)
+        // Lower scrollable content (starts directly with REAL Episodes / Trailers so Stage 1 peeks them cleanly with zero duplication!)
         _sectionsList = new NuvioVerticalList(NuvioThemeTokens.ViewportWidth, NuvioThemeTokens.ViewportHeight, gap: 28f)
         {
-            Position = new Position(0, 0)
+            Position = new Position(0, Stage1PeekY),
+            FirstRowTopPadding = 0f,
+            DefaultTopPadding = 24f
         };
         Add(_sectionsList);
 
-        // Full-Screen Nuvio TV Cinema Hero + bottom Episode peek strip (transparent over persistent _ambientBackdrop so backdrop never reloads!)
+        // Stage 2 top header (centered Logo + Season pills for Series, or Logo + Trailers title for Movies)
+        // Parked above the top edge in Stage 1 and slides down seamlessly into place when entering Stage 2.
+        _stage2Header = new View
+        {
+            Position = new Position(0, -SeriesHeaderHeight),
+            Size = new Size(NuvioThemeTokens.ViewportWidth, SeriesHeaderHeight),
+            BackgroundColor = Color.Transparent,
+            ClippingMode = ClippingModeType.ClipToBoundingBox
+        };
+        Add(_stage2Header);
+
+        // Full-Screen Nuvio TV Cinema Hero (no duplicate peek strip — _sectionsList peeks natively underneath!)
         _heroLayer = new View
         {
             Position = new Position(0, 0),
@@ -185,14 +206,19 @@ public sealed class DetailView : View
         _currentMeta = null;
         _recommendations = Array.Empty<CatalogItem>();
         _sectionsList.ClearEntries();
+        ClearStage2Header();
         ClearHeroLayer();
         _primaryHeroPlayBtn = null;
         _heroLibIcon = null;
         _heroWatchedIcon = null;
         _isScrolledDown = false;
+        _isStage2Deep = false;
         _modeTransitionAnim?.Stop();
-        _blurVeil.Opacity = 0f;
+        _blurVeil.PositionY = Stage1PeekY;
+        _blurVeil.Opacity = 1f;
         _blurVeil.Hide();
+        _stage2Header.PositionY = -_activeStage2HeaderH;
+        _sectionsList.PositionY = Stage1PeekY;
         _loadingLabel.Hide();
 
         // Entrada suave em fade (EaseInOutSine 360ms) na tela de detalhes de filmes e séries
@@ -337,6 +363,7 @@ public sealed class DetailView : View
         bool isSeries = meta.Type.Equals("series", StringComparison.OrdinalIgnoreCase) && meta.Videos.Count > 0;
 
         _sectionsList.ClearEntries();
+        ClearStage2Header();
         ClearHeroLayer();
         _primaryHeroPlayBtn = null;
         _heroLibIcon = null;
@@ -347,15 +374,21 @@ public sealed class DetailView : View
         _sectionHeaders.Clear();
         _activeSectionHeaderIdx = -1;
 
-        // ── LAYER 1 (Photo 1): Full-Screen 1920x1080 Cinema Hero + Bottom Episode Peek Strip ──
+        // ── LAYER 1 (Photo 1): Full-Screen 1920x1080 Cinema Hero (Stage 2 cards peek natively at y=1004) ──
         var heroPrimaryEp = isSeries ? PickFeaturedEpisode(meta) : null;
         var heroButtons = BuildHeroLayer(meta, isSeries, heroPrimaryEp);
 
-        // ── LAYER 2 (Photo 2): Scrollable Lower Sections (Episodes + Centered Logo, Trailers, Related, Cast, Como Assistir) ──
+        // ── LAYER 2 (Photo 2): Unified Stage 2 Header + Scrollable Sections (Episodes/Trailers start at y=0!) ──
         var lowerBands = new List<List<View>>();
         List<View>? seasonBand = null;
         List<View>? episodeBand = null;
         int featuredEpIdx = 0;
+
+        bool movieStartsWithTrailers = !isSeries && meta.Trailers.Count > 0;
+        _activeStage2HeaderH = isSeries
+            ? SeriesHeaderHeight
+            : (movieStartsWithTrailers ? MovieHeaderHeightWithTrailers : MovieHeaderHeightCompact);
+        _stage2Header.SizeHeight = _activeStage2HeaderH;
 
         if (isSeries)
         {
@@ -365,12 +398,12 @@ public sealed class DetailView : View
         }
         else
         {
-            BuildMovieLogoHeader(meta);
+            BuildMovieLogoHeader(meta, includeTrailersLabel: movieStartsWithTrailers);
         }
 
         if (meta.Trailers.Count > 0)
         {
-            var trailerBtns = BuildTrailersSection(meta);
+            var trailerBtns = BuildTrailersSection(meta, omitSectionHeader: movieStartsWithTrailers);
             if (trailerBtns.Count > 0) lowerBands.Add(trailerBtns);
         }
 
@@ -404,23 +437,25 @@ public sealed class DetailView : View
         }
 
         // Wire smooth vertical D-Pad navigation across lower bands
+        int topStage2BandCap = isSeries ? (seasonBand is not null ? 1 : 0) : 0;
         for (int b = 0; b < lowerBands.Count; b++)
         {
+            int bandIndex = b;
             var upTarget = b > 0 && lowerBands[b - 1].Count > 0
                 ? lowerBands[b - 1][0]
                 : _primaryHeroPlayBtn;
             var downTarget = b + 1 < lowerBands.Count && lowerBands[b + 1].Count > 0
                 ? lowerBands[b + 1][0]
                 : null;
-            bool isFirstMovieBand = !isSeries && b == 0;
+            bool isTopStage2Band = bandIndex <= topStage2BandCap;
             foreach (var v in lowerBands[b])
             {
                 v.UpFocusableView = upTarget;
                 v.DownFocusableView = downTarget;
                 v.FocusGained += (_, _) =>
                 {
-                    SetScrolledMode(true);
-                    if (isFirstMovieBand)
+                    SetScrolledMode(true, deep: !isTopStage2Band);
+                    if (isTopStage2Band)
                     {
                         _sectionsList.ScrollToY(0f, animate: true);
                     }
@@ -431,15 +466,19 @@ public sealed class DetailView : View
         if (focusPrimary)
         {
             _isScrolledDown = false;
-            _blurVeil.PositionY = NuvioThemeTokens.ViewportHeight;
+            _isStage2Deep = false;
+            _blurVeil.PositionY = Stage1PeekY;
             _blurVeil.Opacity = 1f;
             _blurVeil.Hide();
+            _stage2Header.PositionY = -_activeStage2HeaderH;
+            _stage2Header.Show();
             _heroLayer.Show();
             _heroLayer.Opacity = 1f;
             _heroLayer.PositionY = 0f;
             _sectionsList.Show();
             _sectionsList.Opacity = 1f;
-            _sectionsList.PositionY = NuvioThemeTokens.ViewportHeight;
+            _sectionsList.PositionY = Stage1PeekY;
+            _sectionsList.ScrollToY(0f, animate: false);
             if (_primaryHeroPlayBtn is not null)
             {
                 FocusManager.Instance.SetCurrentFocusView(_primaryHeroPlayBtn);
@@ -447,13 +486,16 @@ public sealed class DetailView : View
         }
         else if (_isScrolledDown)
         {
+            float heroShift = -(Stage1PeekY - _activeStage2HeaderH);
             _blurVeil.PositionY = 0f;
             _blurVeil.Opacity = 1f;
             _blurVeil.Show();
-            _heroLayer.PositionY = -NuvioThemeTokens.ViewportHeight;
+            _stage2Header.PositionY = _isStage2Deep ? -_activeStage2HeaderH : 0f;
+            _stage2Header.Show();
+            _heroLayer.PositionY = heroShift;
             _heroLayer.Opacity = 1f;
             _heroLayer.Show();
-            _sectionsList.PositionY = 0f;
+            _sectionsList.PositionY = _isStage2Deep ? 0f : _activeStage2HeaderH;
             _sectionsList.Opacity = 1f;
             _sectionsList.Show();
 
@@ -497,18 +539,27 @@ public sealed class DetailView : View
         }
     }
 
-    private void SetScrolledMode(bool scrolledDown)
+    private void SetScrolledMode(bool scrolledDown, bool deep = false)
     {
-        if (_isScrolledDown == scrolledDown) return;
+        if (!scrolledDown) deep = false;
+        if (_isScrolledDown == scrolledDown && _isStage2Deep == deep) return;
         _isScrolledDown = scrolledDown;
+        _isStage2Deep = deep;
 
-        const float pageH = NuvioThemeTokens.ViewportHeight;
+        float headerH = _activeStage2HeaderH;
+        // Exact pixel-locked delta: Hero slides UP by (Stage1PeekY - headerH) while the peeking Stage 2 cards rise by the EXACT same distance!
+        float heroShift = -(Stage1PeekY - headerH);
+        float targetHeroY = scrolledDown ? heroShift : 0f;
+        float targetBlurY = scrolledDown ? 0f : Stage1PeekY;
+        float targetHeaderY = scrolledDown ? (deep ? -headerH : 0f) : -headerH;
+        float targetSectionsY = scrolledDown ? (deep ? 0f : headerH) : Stage1PeekY;
+
         try
         {
             if (_modeTransitionAnim is null)
             {
-                // Silky cubic-bezier slide (0.22, 1.0, 0.36, 1.0) with ZERO fade between Stage 1 and Stage 2
-                _modeTransitionAnim = new Animation(460)
+                // Snappy, buttery vertical slide with ZERO opacity fade
+                _modeTransitionAnim = new Animation(340)
                 {
                     DefaultAlphaFunction = new AlphaFunction(new Vector2(0.22f, 1.0f), new Vector2(0.36f, 1.0f))
                 };
@@ -527,47 +578,48 @@ public sealed class DetailView : View
             _heroLayer.Show();
             _sectionsList.Opacity = 1f;
             _sectionsList.Show();
+            _stage2Header.Opacity = 1f;
+            _stage2Header.Show();
             _blurVeil.Opacity = 1f;
 
-            if (scrolledDown)
+            if (scrolledDown && !_blurVeil.Visibility)
             {
-                if (!_blurVeil.Visibility)
-                {
-                    _blurVeil.PositionY = pageH;
-                    _blurVeil.Show();
-                }
-                _modeTransitionAnim.AnimateTo(_heroLayer, "PositionY", -pageH);
-                _modeTransitionAnim.AnimateTo(_blurVeil, "PositionY", 0f);
-                _modeTransitionAnim.AnimateTo(_sectionsList, "PositionY", 0f);
+                _blurVeil.PositionY = Stage1PeekY;
+                _blurVeil.Show();
             }
-            else
+            if (!scrolledDown)
             {
                 _sectionsList.ScrollToY(0f, animate: false);
-                _modeTransitionAnim.AnimateTo(_heroLayer, "PositionY", 0f);
-                _modeTransitionAnim.AnimateTo(_blurVeil, "PositionY", pageH);
-                _modeTransitionAnim.AnimateTo(_sectionsList, "PositionY", pageH);
             }
+
+            _modeTransitionAnim.AnimateTo(_heroLayer, "PositionY", targetHeroY);
+            _modeTransitionAnim.AnimateTo(_blurVeil, "PositionY", targetBlurY);
+            _modeTransitionAnim.AnimateTo(_stage2Header, "PositionY", targetHeaderY);
+            _modeTransitionAnim.AnimateTo(_sectionsList, "PositionY", targetSectionsY);
             _modeTransitionAnim.Play();
         }
         catch
         {
             _heroLayer.Opacity = 1f;
             _sectionsList.Opacity = 1f;
+            _stage2Header.Opacity = 1f;
             _blurVeil.Opacity = 1f;
-            if (scrolledDown)
-            {
-                _blurVeil.PositionY = 0f;
-                _blurVeil.Show();
-                _heroLayer.PositionY = -pageH;
-                _sectionsList.PositionY = 0f;
-            }
-            else
-            {
-                _blurVeil.PositionY = pageH;
-                _blurVeil.Hide();
-                _heroLayer.PositionY = 0f;
-                _sectionsList.PositionY = pageH;
-            }
+            _heroLayer.PositionY = targetHeroY;
+            _blurVeil.PositionY = targetBlurY;
+            _stage2Header.PositionY = targetHeaderY;
+            _sectionsList.PositionY = targetSectionsY;
+            if (scrolledDown) _blurVeil.Show();
+            else _blurVeil.Hide();
+        }
+    }
+
+    private void ClearStage2Header()
+    {
+        while (_stage2Header.ChildCount > 0)
+        {
+            var c = _stage2Header.GetChildAt(0);
+            _stage2Header.Remove(c);
+            c.Dispose();
         }
     }
 
@@ -839,76 +891,28 @@ public sealed class DetailView : View
             });
         }
 
-        // Bottom Episode/Trailer Thumbnail Peek Strip (Exact Photo 1: ~72px slim top peek at y=1008..1080!)
-        var peekUrls = new List<string>();
-        if (isSeries)
-        {
-            var seasonEps = meta.Videos.Where(v => v.Season == _selectedSeason).OrderBy(v => v.Episode).ToList();
-            int startIdx = featuredEp is not null && featuredEp.Season == _selectedSeason
-                ? Math.Max(0, seasonEps.FindIndex(v => v.Episode == featuredEp.Episode))
-                : 0;
-            foreach (var ep in seasonEps.Skip(startIdx).Take(4))
-            {
-                var u = !string.IsNullOrWhiteSpace(ep.Thumbnail) ? ep.Thumbnail! : (meta.Background ?? string.Empty);
-                if (!string.IsNullOrWhiteSpace(u)) peekUrls.Add(u);
-            }
-        }
-        else if (meta.Trailers.Count > 0)
-        {
-            foreach (var tr in meta.Trailers.Take(4))
-            {
-                if (!string.IsNullOrWhiteSpace(tr.ThumbnailUrl)) peekUrls.Add(tr.ThumbnailUrl);
-            }
-        }
-
-        if (peekUrls.Count > 0)
-        {
-            const float peekW = 418f;
-            const float peekGap = 26f;
-            const float peekY = 1008f;
-            for (int i = 0; i < peekUrls.Count; i++)
-            {
-                var peekImg = new ImageView
-                {
-                    Position = new Position(68f + i * (peekW + peekGap), peekY),
-                    Size = new Size(peekW, 234f),
-                    FittingMode = FittingModeType.ScaleToFill,
-                    Opacity = 0.92f
-                };
-                NuvioUiComponents.ApplyRoundedCorners(peekImg, NuvioUiComponents.CardCornerRadius);
-                _imageCache.LoadInto(peekImg, peekUrls[i], isBackdrop: true, desiredWidth: 418, desiredHeight: 234);
-                section.Add(peekImg);
-            }
-        }
-
+        // Stage 1 bottom peek comes natively from _sectionsList positioned at Stage1PeekY (zero duplicate peek images!)
         return heroBtns;
     }
 
-    private void BuildMovieLogoHeader(MetaDetail meta)
+    private void BuildMovieLogoHeader(MetaDetail meta, bool includeTrailersLabel)
     {
-        const float sectionH = 152f;
-        var section = new View
-        {
-            Size = new Size(NuvioThemeTokens.ViewportWidth, sectionH),
-            BackgroundColor = Color.Transparent
-        };
-
         if (!string.IsNullOrWhiteSpace(meta.Logo))
         {
             var topLogo = new ImageView
             {
-                Position = new Position((NuvioThemeTokens.ViewportWidth - 360f) / 2f, 36f),
+                Position = new Position((NuvioThemeTokens.ViewportWidth - 360f) / 2f, 34f),
                 Size = new Size(360, 96),
                 FittingMode = FittingModeType.ShrinkToFit
             };
             _imageCache.LoadInto(topLogo, meta.Logo, isBackdrop: true, desiredWidth: 360, desiredHeight: 96);
-            section.Add(topLogo);
+            _stage2Header.Add(topLogo);
         }
         else
         {
             var titleLbl = new TextLabel
             {
-                Position = new Position(460, 42),
+                Position = new Position(460, 40),
                 Size = new Size(1000, 78),
                 Text = meta.Name.ToUpperInvariant(),
                 FontFamily = NuvioThemeTokens.PrimaryFontFamily,
@@ -919,10 +923,24 @@ public sealed class DetailView : View
                 Ellipsis = true
             };
             NuvioUiComponents.ApplyFontWeight(titleLbl, "bold");
-            section.Add(titleLbl);
+            _stage2Header.Add(titleLbl);
         }
 
-        _sectionsList.AddEntry(section, sectionH);
+        if (includeTrailersLabel)
+        {
+            var trailersLbl = new TextLabel
+            {
+                Position = new Position(68, 146),
+                Size = new Size(800, 40),
+                Text = "Trailers e prévias",
+                FontFamily = NuvioThemeTokens.PrimaryFontFamily,
+                PixelSize = 28f,
+                TextColor = Color.White,
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            NuvioUiComponents.ApplyFontWeight(trailersLbl, "bold");
+            _stage2Header.Add(trailersLbl);
+        }
     }
 
     private (List<View> SeasonButtons, List<View> EpisodeCards, int FeaturedEpisodeIndex) BuildEpisodesSection(MetaDetail meta, EpisodeItem? featuredEp)
@@ -930,14 +948,7 @@ public sealed class DetailView : View
         var seasons = meta.Videos.Select(v => v.Season).Where(s => s > 0).Distinct().OrderBy(s => s).ToList();
         var eps = meta.Videos.Where(v => v.Season == _selectedSeason).OrderBy(v => v.Episode).ToList();
 
-        const float sectionH = 720f;
-        var section = new View
-        {
-            Size = new Size(NuvioThemeTokens.ViewportWidth, sectionH),
-            BackgroundColor = Color.Transparent
-        };
-
-        // Centered Clearlogo / Title above Season Pills (EXACT Photo 2 — visible once user scrolls down!)
+        // Centered Clearlogo + Season Pills live in _stage2Header (slides into Y=0..244 in Stage 2)
         if (!string.IsNullOrWhiteSpace(meta.Logo))
         {
             var topLogo = new ImageView
@@ -947,11 +958,11 @@ public sealed class DetailView : View
                 FittingMode = FittingModeType.ShrinkToFit
             };
             _imageCache.LoadInto(topLogo, meta.Logo, isBackdrop: true, desiredWidth: 360, desiredHeight: 96);
-            section.Add(topLogo);
+            _stage2Header.Add(topLogo);
         }
         else
         {
-            section.Add(new TextLabel
+            _stage2Header.Add(new TextLabel
             {
                 Position = new Position(460, 44),
                 Size = new Size(1000, 78),
@@ -965,12 +976,11 @@ public sealed class DetailView : View
             });
         }
 
-        // Season Selector Pills Row (Photo 2)
         var seasonRow = new NuvioScrollRow(NuvioThemeTokens.ViewportWidth, 68f, itemWidth: 204f, gap: 16f, paddingLeft: 68f)
         {
             Position = new Position(0, 166)
         };
-        section.Add(seasonRow);
+        _stage2Header.Add(seasonRow);
 
         var seasonBtns = new List<View>();
         foreach (var s in seasons)
@@ -1022,10 +1032,17 @@ public sealed class DetailView : View
             if (isSelected) _lastFocusedSeasonBtn = btn;
         }
 
-        // Horizontal 16:9 Episode Cards with Nuvio TV Frosted Info Box underneath (EXACT Photo 2!)
+        // Episode Cards Row starts right at Y=0 inside _sectionsList so the REAL episode cards peek cleanly at Y=1004 in Stage 1!
+        const float sectionH = 468f;
+        var section = new View
+        {
+            Size = new Size(NuvioThemeTokens.ViewportWidth, sectionH),
+            BackgroundColor = Color.Transparent
+        };
+
         var epRow = new NuvioScrollRow(NuvioThemeTokens.ViewportWidth, 456f, itemWidth: 418f, gap: 26f, paddingLeft: 68f)
         {
-            Position = new Position(0, 246)
+            Position = new Position(0, 0)
         };
         _activeEpisodesScrollRow = epRow;
         section.Add(epRow);
@@ -1292,25 +1309,31 @@ public sealed class DetailView : View
             ? Math.Max(0, eps.FindIndex(e => e.Episode == featuredEp.Episode))
             : 0;
         HydrateEpisodeThumbsAround(featuredIdx);
-        var allObserved = seasonBtns.Concat(epCards).ToArray();
-        _sectionsList.AddEntry(section, sectionH, allObserved);
+        if (featuredIdx > 0) epRow.ScrollToIndex(featuredIdx, animate: false);
+        _sectionsList.AddEntry(section, sectionH, epCards.ToArray());
         return (seasonBtns, epCards, featuredIdx);
     }
 
-    private List<View> BuildTrailersSection(MetaDetail meta)
+    private List<View> BuildTrailersSection(MetaDetail meta, bool omitSectionHeader = false)
     {
-        const float sectionH = 290f;
+        float sectionH = omitSectionHeader ? 248f : 290f;
         var section = new View
         {
             Size = new Size(NuvioThemeTokens.ViewportWidth, sectionH),
             BackgroundColor = Color.Transparent
         };
 
-        int headerIdx = RegisterSectionHeader(section, "Trailers e prévias", unfocusedY: 14f, focusedY: 0f);
+        int headerIdx = omitSectionHeader ? -1 : RegisterSectionHeader(section, "Trailers e prévias", unfocusedY: 14f, focusedY: 0f);
 
-        var row = new NuvioScrollRow(NuvioThemeTokens.ViewportWidth, 256f, itemWidth: 384f, gap: 26f, paddingLeft: 68f, paddingTop: 20f)
+        var row = new NuvioScrollRow(
+            NuvioThemeTokens.ViewportWidth,
+            omitSectionHeader ? 244f : 256f,
+            itemWidth: 384f,
+            gap: 26f,
+            paddingLeft: 68f,
+            paddingTop: omitSectionHeader ? 0f : 20f)
         {
-            Position = new Position(0, 44)
+            Position = new Position(0, omitSectionHeader ? 0f : 44f)
         };
         section.Add(row);
 

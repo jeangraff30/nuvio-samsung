@@ -436,7 +436,7 @@ public static class NuvioUiComponents
         float height,
         float cornerRadius = GlassPanelCornerRadius,
         Position? pivotPoint = null,
-        float borderWidth = 0.75f)
+        float borderWidth = 1.0f)
     {
         var panel = new View
         {
@@ -450,17 +450,28 @@ public static class NuvioUiComponents
     }
 
     /// <summary>
-    /// Applies the exact universal NuvioSidebarOverlay Liquid Glass recipe to any existing View.
+    /// Applies true circular rounded corners (without squircle distortion) so concentric frosted glass menus
+    /// remain mathematically parallel to semicircular inner selection pills (outerRadius = innerPillRadius + padding).
     /// </summary>
-    public static void ApplyFrostedGlassStyle(View view, float cornerRadius = GlassPanelCornerRadius, float borderWidth = 0.75f)
+    public static void ApplyCircularRoundedCorners(View view, float radius)
+    {
+        view.CornerRadiusPolicy = VisualTransformPolicyType.Absolute;
+        view.CornerRadius = NuvioThemeTokens.UniformRadius(radius);
+    }
+
+    /// <summary>
+    /// Applies the exact universal Liquid Glass recipe to any existing View with pure circular concentric corners
+    /// matching the semicircular inner selection pill.
+    /// </summary>
+    public static void ApplyFrostedGlassStyle(View view, float cornerRadius = GlassPanelCornerRadius, float borderWidth = 1.0f)
     {
         view.BackgroundColor = GlassPanelBackground;
         view.BorderlineWidth = borderWidth;
         if (borderWidth > 0f)
         {
-            view.BorderlineColor = new Color(1f, 1f, 1f, 0.14f);
+            view.BorderlineColor = new Color(1f, 1f, 1f, 0.22f);
         }
-        ApplyRoundedCorners(view, cornerRadius);
+        ApplyCircularRoundedCorners(view, cornerRadius);
         UiAnimationHelper.TryApplyBackgroundBlur(view, GlassBlurRadius);
         ApplyDepthShadow(view, blurRadius: 34f, opacity: 0.62f, offsetY: 16f, extents: 6f);
     }
@@ -500,7 +511,7 @@ public static class NuvioUiComponents
             focusedBackground: Color.White,
             focusRingColor: Color.Transparent,
             cornerRadius: height / 2f,
-            focusedScale: 1.03f,
+            focusedScale: 1.015f,
             borderless: true)
         {
             Position = new Position(x, y)

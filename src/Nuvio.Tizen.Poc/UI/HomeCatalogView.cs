@@ -21,10 +21,8 @@ public sealed class HomeCatalogView : View
 {
     private const float RowPaddingLeft = 88f;
     private const float HeroRowsPeekY = 886f;
-    private const float HeroRowsPeekH = 194f;
     private const float SplitRowsY = 296f;
     private const float SplitRowsContentY = 340f;
-    private const float SplitRowsH = 740f;
     private const float SplitHeroShiftY = -590f;
     private const float ScrolledRowsY = 0f;
     private const float ScrolledRowsH = 1080f;
@@ -399,9 +397,9 @@ public sealed class HomeCatalogView : View
         };
         Add(_rowsBackdrop);
 
-        // 4. Scrollable Rails Area: maior respiro entre catálogos (44px) + centralização vertical do catálogo ativo
-        // mostrando metade da fileira de cima e metade da de baixo, sem faixa cinza no topo (ScrolledRowsY=0).
-        _rowsList = new NuvioVerticalList(NuvioThemeTokens.ViewportWidth, HeroRowsPeekH, gap: 44f)
+        // 4. Scrollable Rails Area: altura total 1080px SEMPRE (nunca encolher para 194px ao subir,
+        // eliminando a faixa cinza embaixo enquanto os cards descem de volta para o destaque).
+        _rowsList = new NuvioVerticalList(NuvioThemeTokens.ViewportWidth, ScrolledRowsH, gap: 44f)
         {
             Position = new Position(0, HeroRowsPeekY),
             FirstRowTopPadding = 0f,
@@ -1059,11 +1057,10 @@ public sealed class HomeCatalogView : View
             _heroStage = useSplit ? HeroScrollStage.Split : HeroScrollStage.Collapsed;
             _heroCollapsed = true;
             float rowsY = useSplit ? SplitRowsContentY : ScrolledRowsY;
-            float rowsH = useSplit ? SplitRowsH : ScrolledRowsH;
-            float heroShift = useSplit ? SplitHeroShiftY : SplitHeroShiftY;
+            float heroShift = useSplit ? SplitHeroShiftY : SplitHeroShiftY - 180f;
             float heroOp = useSplit ? 1.0f : 0.0f;
             _rowsList.PositionY = rowsY;
-            _rowsList.SizeHeight = rowsH;
+            _rowsList.SizeHeight = ScrolledRowsH;
             _rowsBackdrop.PositionY = useSplit ? SplitRowsY : 0f;
             _rowsBackdrop.Opacity = 1.0f;
             _heroContentLayer.PositionY = heroShift;
@@ -1950,7 +1947,8 @@ private void AddContinueWatchingRow(List<WatchProgressEntry> items)
         _heroStage = HeroScrollStage.Expanded;
         _heroCollapsed = false;
         HeroCollapsedChanged?.Invoke(false);
-        _rowsList.SizeHeight = HeroRowsPeekH;
+        // Mantém _rowsList em 1080px de altura durante toda a descida para os cards continuarem visíveis até o rodapé (zero faixa cinza)
+        _rowsList.ScrollToY(0f, animate: true);
         AnimateHeroScrollStage(HeroRowsPeekY, rowsBackdropY: HeroRowsPeekY, rowsBackdropOpacity: 0.0f, heroShiftY: 0f, heroOpacity: 1.0f);
     }
 
@@ -1980,14 +1978,12 @@ private void AddContinueWatchingRow(List<WatchProgressEntry> items)
 
         if (targetStage == HeroScrollStage.Split)
         {
-            _rowsList.SizeHeight = SplitRowsH;
             AnimateHeroScrollStage(SplitRowsContentY, rowsBackdropY: SplitRowsY, rowsBackdropOpacity: 1.0f, heroShiftY: SplitHeroShiftY, heroOpacity: 1.0f);
             _rowsList.ScrollToIndex(rowIdx, animate: true);
         }
         else
         {
-            _rowsList.SizeHeight = ScrolledRowsH;
-            AnimateHeroScrollStage(ScrolledRowsY, rowsBackdropY: 0f, rowsBackdropOpacity: 1.0f, heroShiftY: SplitHeroShiftY - 140f, heroOpacity: 0.0f);
+            AnimateHeroScrollStage(ScrolledRowsY, rowsBackdropY: 0f, rowsBackdropOpacity: 1.0f, heroShiftY: SplitHeroShiftY - 180f, heroOpacity: 0.0f);
             _rowsList.ScrollToIndex(rowIdx, animate: true);
         }
     }
@@ -1998,9 +1994,9 @@ private void AddContinueWatchingRow(List<WatchProgressEntry> items)
         {
             if (_heroTransitionAnim is null)
             {
-                _heroTransitionAnim = new Animation(460)
+                _heroTransitionAnim = new Animation(340)
                 {
-                    DefaultAlphaFunction = new AlphaFunction(new Vector2(0.25f, 0.85f), new Vector2(0.25f, 1.0f))
+                    DefaultAlphaFunction = new AlphaFunction(new Vector2(0.22f, 1.0f), new Vector2(0.36f, 1.0f))
                 };
             }
             else
