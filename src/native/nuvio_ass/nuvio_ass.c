@@ -1,6 +1,7 @@
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include <ass/ass.h>
 #if defined(__ARM_NEON) || defined(__ARM_NEON__)
 #include <arm_neon.h>
@@ -37,7 +38,8 @@ typedef struct {
     int height;
     int storage_width;
     int storage_height;
-    uint8_t* rgba;        /* Pre-allocated max_width * max_height * 4 premultiplied RGBA framebuffer */
+    uint8_t* rgba;        /* Pre-allocated (or lazy) max_width * max_height * 4 premultiplied RGBA framebuffer */
+    int lazy_rgba;
     int has_image;
     int force_redraw;
     int prev_band_count;
@@ -46,8 +48,23 @@ typedef struct {
     NuvioRect cur_rects[NUVIO_MAX_BANDS];
     int live_read_order;
     int is_live_track;
+    int last_ass_us;
+    int last_blend_us;
     char default_font_path[512];
 } NuvioAssContext;
+
+static inline long long nuvio_mono_us(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (long long)ts.tv_sec * 1000000LL + (long long)(ts.tv_nsec / 1000L);
+}
+
+static int ensure_rgba_buffer(NuvioAssContext* ctx) {
+    if (!ctx) return 0;
+    if (ctx->rgba) return 1;
+    ctx->rgba = (uint8_t*)calloc((size_t)ctx->max_width * (size_t)ctx->max_height, 4u);
+    return ctx->rgba != NULL;
+}
 
 /* TrueType / OpenType / TTC magic bytes (prevents non-font firmware files from polluting libass) */
 static int is_valid_font_bytes(const unsigned char* data, int size) {
@@ -428,11 +445,13 @@ NUVIO_API int nuvio_ass_version(void) {
     return ass_library_version();
 }
 
-NUVIO_API void* nuvio_ass_create(int width, int height) {
+NUVIO_API void* nuvio_ass_create_ex(int width, int height, int glyph_cache, int bitmap_cache_mb, int lazy_rgba) {
     if (width <= 0 || height <= 0 || width > 1920 || height > 1080) {
         width = 1920;
         height = 1080;
     }
+    if (glyph_cache <= 0) glyph_cache = 4096;
+    if (bitmap_cache_mb <= 0) bitmap_cache_mb = 32;
 
     NuvioAssContext* ctx = (NuvioAssContext*)calloc(1, sizeof(NuvioAssContext));
     if (!ctx) return NULL;
@@ -443,10 +462,13 @@ NUVIO_API void* nuvio_ass_create(int width, int height) {
     ctx->height = height;
     ctx->storage_width = width;
     ctx->storage_height = height;
-    ctx->rgba = (uint8_t*)calloc((size_t)width * (size_t)height, 4u);
-    if (!ctx->rgba) {
-        free(ctx);
-        return NULL;
+    ctx->lazy_rgba = lazy_rgba ? 1 : 0;
+    if (!ctx->lazy_rgba) {
+        ctx->rgba = (uint8_t*)calloc((size_t)width * (size_t)height, 4u);
+        if (!ctx->rgba) {
+            free(ctx);
+            return NULL;
+        }
     }
 
     ctx->library = ass_library_init();
@@ -473,12 +495,14 @@ NUVIO_API void* nuvio_ass_create(int width, int height) {
     ass_set_hinting(ctx->renderer, ASS_HINTING_NONE);
     ass_set_frame_size(ctx->renderer, width, height);
     ass_set_storage_size(ctx->renderer, width, height);
-    /* Generous glyph & bitmap cache (matches nuvio-native-legacy 32MB bitmap limit) to prevent
-     * mid-karaoke glyph re-rasterization spikes when anime openings animate 10+ embedded fonts */
-    ass_set_cache_limits(ctx->renderer, 4096, 32);
+    ass_set_cache_limits(ctx->renderer, glyph_cache, bitmap_cache_mb);
     /* No fontconfig dependency: use bundled fonts added via nuvio_ass_add_font */
     ass_set_fonts(ctx->renderer, NULL, "sans-serif", ASS_FONTPROVIDER_NONE, NULL, 0);
     return ctx;
+}
+
+NUVIO_API void* nuvio_ass_create(int width, int height) {
+    return nuvio_ass_create_ex(width, height, 4096, 32, 0);
 }
 
 NUVIO_API void nuvio_ass_destroy(void* handle) {
@@ -568,9 +592,66 @@ NUVIO_API void nuvio_ass_clear_track(void* handle) {
     }
     clear_prev_rects(ctx);
     reset_cur_rects(ctx);
+    if (ctx->lazy_rgba && ctx->rgba) {
+        free(ctx->rgba);
+        ctx->rgba = NULL;
+    }
     ctx->force_redraw = 0;
     ctx->live_read_order = 0;
     ctx->is_live_track = 0;
+    ctx->last_ass_us = 0;
+    ctx->last_blend_us = 0;
+}
+
+/*
+ * Fast O(n_events) scan of ASS event timing boundaries around time_ms (< 0.02 ms):
+ * - out_max_active_end_ms: latest end among active events (-1 if none) -> hard scene-cut expiry
+ * - out_min_active_end_ms: earliest end among active events (-1 if none) -> layer cut boundary
+ * - out_next_start_ms:     earliest start strictly after time_ms (-1 if none) -> lookahead target
+ * - out_active_count:      number of currently active events
+ */
+NUVIO_API void nuvio_ass_get_timing_window(
+    void* handle,
+    long long time_ms,
+    long long* out_max_active_end_ms,
+    long long* out_min_active_end_ms,
+    long long* out_next_start_ms,
+    int* out_active_count)
+{
+    long long max_end = -1;
+    long long min_end = -1;
+    long long next_start = -1;
+    int active = 0;
+
+    NuvioAssContext* ctx = (NuvioAssContext*)handle;
+    if (ctx && ctx->track && ctx->track->events && ctx->track->n_events > 0) {
+        int n = ctx->track->n_events;
+        const ASS_Event* events = ctx->track->events;
+        for (int i = 0; i < n; i++) {
+            long long start = events[i].Start;
+            long long dur = events[i].Duration;
+            if (dur <= 0) continue;
+            long long end = start + dur;
+            if (start <= time_ms && time_ms < end) {
+                active++;
+                if (max_end < 0 || end > max_end) max_end = end;
+                if (min_end < 0 || end < min_end) min_end = end;
+            } else if (start > time_ms) {
+                if (next_start < 0 || start < next_start) next_start = start;
+            }
+        }
+    }
+
+    if (out_max_active_end_ms) *out_max_active_end_ms = max_end;
+    if (out_min_active_end_ms) *out_min_active_end_ms = min_end;
+    if (out_next_start_ms)     *out_next_start_ms = next_start;
+    if (out_active_count)      *out_active_count = active;
+}
+
+NUVIO_API void nuvio_ass_get_last_render_us(void* handle, int* out_ass_us, int* out_blend_us) {
+    NuvioAssContext* ctx = (NuvioAssContext*)handle;
+    if (out_ass_us)   *out_ass_us   = ctx ? ctx->last_ass_us   : 0;
+    if (out_blend_us) *out_blend_us = ctx ? ctx->last_blend_us : 0;
 }
 
 NUVIO_API int nuvio_ass_load_full_script(void* handle, const char* data, int data_size) {
@@ -671,7 +752,11 @@ NUVIO_API int nuvio_ass_render_bands(
     }
 
     int detect_change = 0;
+    long long t0 = nuvio_mono_us();
     ASS_Image* img = ass_render_frame(ctx->renderer, ctx->track, time_ms, &detect_change);
+    long long t1 = nuvio_mono_us();
+    ctx->last_ass_us = (int)(t1 - t0);
+    ctx->last_blend_us = 0;
 
     int now_has_image = (img != NULL) ? 1 : 0;
     if (!ctx->force_redraw && detect_change == 0 && now_has_image == ctx->has_image) {
@@ -689,6 +774,13 @@ NUVIO_API int nuvio_ass_render_bands(
         return 0;
     }
 
+    if (!ensure_rgba_buffer(ctx)) {
+        reset_cur_rects(ctx);
+        if (out_changed) *out_changed = 1;
+        return 0;
+    }
+
+    long long tb0 = nuvio_mono_us();
     uint8_t row_has_ink[NUVIO_MAX_HEIGHT];
     int h_limit = ctx->height <= NUVIO_MAX_HEIGHT ? ctx->height : NUVIO_MAX_HEIGHT;
     memset(row_has_ink, 0, (size_t)h_limit);
@@ -722,6 +814,7 @@ NUVIO_API int nuvio_ass_render_bands(
 
         blend_ass_image_premul(ctx, cur);
     }
+    ctx->last_blend_us = (int)(nuvio_mono_us() - tb0);
 
     if (max_x <= min_x || max_y <= min_y) {
         reset_cur_rects(ctx);

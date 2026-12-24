@@ -125,21 +125,44 @@ public sealed class TizenPlayerController : IDisposable
     private readonly List<MkvAssBlock> _demuxedMkvAssBlocks = new();
     private int _activeLibassMkvTrackNumber = -1;
     private volatile bool _libassHasRealMkvDemuxChunks;
-    private int _libassRenderInFlight;
     private int _libassGeneration;
-    private long _libassNextAllowedTicks;
-    private Thread? _libassWorkerThread;
-    private readonly AutoResetEvent _libassWorkSignal = new(false);
+    private Thread? _libassWorker0Thread;
+    private Thread? _libassWorker1Thread;
+    private readonly AutoResetEvent _libassWorkSignal0 = new(false);
+    private readonly AutoResetEvent _libassWorkSignal1 = new(false);
     private readonly object _libassWorkLock = new();
-    private long _libassPendingTimeMs;
-    private int _libassPendingGen;
-    private bool _libassHasPendingWork;
-    private LibassFrameResult _libassReadyFrame;
-    private int _libassReadyGen;
-    private volatile bool _libassHasReadyFrame;
+    private readonly List<LibassFrameResult> _libassFrameQueue = new(8);
+    private long _libassQueuedBytes;
+    private bool _libassWorker0Busy;
+    private bool _libassWorker1Busy;
+    private long _libassWorker0TargetPts = -1;
+    private long _libassWorker1TargetPts = -1;
+    private long _libassScheduledThroughMs = -1;
+    private long _libassForceImmediatePts = -1;
+    private int _libassForceImmediateGen;
+    private bool _libassHasForceImmediate;
+    private long _libassLastWorker0RunTicks;
+    private long _libassLastChangedRenderTicks;
+    private LibassTimingWindow _libassLastKnownTiming = new(-1, -1, -1, 0);
+    private long _libassLastTimingRefreshTicks;
+    private long _libassLatestLivePtsMs;
+    private long _libassLatestLiveTicks;
+    private bool _libassDisplayedHasImage;
+    private bool _libassDisplayedIsLargeTypesetting;
+    private long _libassDisplayedMaxEndMs = -1;
+    private long _libassDisplayedMinEndMs = -1;
+    private long _libassStatsWindowStartTicks = Environment.TickCount64;
+    private int _libassStatsRendered;
+    private int _libassStatsDrops;
+    private double _libassStatsSumMs;
+    private double _libassStatsAssSumMs;
+    private double _libassStatsBlendSumMs;
+    private double _libassStatsMaxMs;
+    private string _libassStatsLastDesc = "-";
+    private int _libassConsecutiveHeavyFrames;
+    private long _libassCalmSinceTicks;
     private double _libassClockMs;
     private long _libassClockTicks;
-    private long _libassLastRenderedMs;
     private double _libassClockRateFactor = 1.0;
     private bool _libassClockInitialized;
     private double _libassEmaRenderMs;
@@ -1368,7 +1391,7 @@ public sealed class TizenPlayerController : IDisposable
         ResetLibassClock(target);
 
         Interlocked.Increment(ref _libassGeneration);
-        Volatile.Write(ref _libassNextAllowedTicks, 0);
+        FlushLibassQueueAndDisplayState();
         _libass.FlushLiveEvents();
         if (_libassHasRealMkvDemuxChunks && _activeLibassMkvTrackNumber > 0)
         {
@@ -3258,8 +3281,9 @@ public sealed class TizenPlayerController : IDisposable
         _libassClockInitialized = false;
         _libassClockMs = 0;
         _libassClockTicks = 0;
-        _libassLastRenderedMs = 0;
         _libassClockRateFactor = 1.0;
+        _libassEmaRenderMs = 0;
+        FlushLibassQueueAndDisplayState();
         _seekSessionId++;
         _isSeekInFlight = false;
         _queuedSeekTargetMs = null;
@@ -3356,36 +3380,17 @@ public sealed class TizenPlayerController : IDisposable
         }
         else
         {
-            // 60 Hz VSync-aligned tick: consome imediatamente o frame pronto do worker (0 alocação/hop extra)
-            // e dispara o próximo render com cadência medida a partir do INÍCIO do frame (~30 FPS suaves).
+            // 60 Hz VSync-aligned tick: apresenta frames na janela exata de PTS, descarta/oculta
+            // imediatamente frames vencidos em cortes de cena (≤16ms) e alimenta 2 workers paralelos em lookahead.
             _libassTimer = new global::Tizen.NUI.Timer(16u);
             _libassTimer.Tick += (_, _) =>
             {
                 if (_disposed || !_isInPlaybackMode) return false;
                 try
                 {
-                    if (_libassHasReadyFrame)
+                    if (!_isEmulatorPreview && _libass.IsActiveTrackLoaded)
                     {
-                        LibassFrameResult readyFrame;
-                        int readyGen;
-                        bool hasFrame;
-                        lock (_libassWorkLock)
-                        {
-                            hasFrame = _libassHasReadyFrame;
-                            readyFrame = _libassReadyFrame;
-                            readyGen = _libassReadyGen;
-                            _libassHasReadyFrame = false;
-                        }
-                        if (hasFrame && readyGen == Volatile.Read(ref _libassGeneration))
-                        {
-                            LibassFrameRendered?.Invoke(readyFrame);
-                        }
-                    }
-
-                    if (!_isEmulatorPreview && _libass.IsActiveTrackLoaded && !_isSeekInFlight &&
-                        _cachedPlayerState == PlayerState.Playing)
-                    {
-                        RenderLibassIfActive(useInterpolatedTime: true);
+                        PresentDueLibassFramesOnUiThread();
                     }
                 }
                 catch { /* protege contra estado transitório */ }
@@ -3644,6 +3649,10 @@ public sealed class TizenPlayerController : IDisposable
         }
 
         _libass.ProcessRawMkvAssChunk(block.RawChunk, block.StartMs, block.DurationMs);
+
+        // Se chegou um bloco MKV novo antes do nosso horizonte já agendado (ex.: logo após seek),
+        // invalida apenas os frames futuros afetados para não perder o bloco recém-demuxado.
+        InvalidateQueuedFramesFromPts(block.StartMs);
     }
 
     private void ReplayBufferedMkvAssBlocks(int trackNumber, long referencePosMs)
@@ -3839,58 +3848,267 @@ public sealed class TizenPlayerController : IDisposable
         }
     }
 
-    private void EnsureLibassWorkerStarted()
+    private void EnsureLibassWorkersStarted()
     {
-        if (_libassWorkerThread is not null) return;
+        if (_libassWorker0Thread is not null && (!_libass.IsDualWorkerAvailable || _libassWorker1Thread is not null))
+        {
+            return;
+        }
         lock (_libassWorkLock)
         {
-            if (_libassWorkerThread is not null || _disposed) return;
-            // Dedicated 2 MB stack worker thread: prevents native stack overflow in libass/HarfBuzz/FreeType
-            // on ARMv7 Tizen (where .NET ThreadPool threads have smaller default stacks) and keeps 0 UI blocking.
-            var t = new Thread(LibassWorkerLoop, maxStackSize: 2 * 1024 * 1024)
+            if (_disposed) return;
+            if (_libassWorker0Thread is null)
             {
-                IsBackground = true,
-                Name = "NuvioLibassWorker",
-                Priority = ThreadPriority.Normal
-            };
-            _libassWorkerThread = t;
-            t.Start();
+                // Dedicated 2 MB stack worker thread: prevents native stack overflow in libass/HarfBuzz/FreeType
+                // on ARMv7 Tizen and keeps 0 UI blocking.
+                var t0 = new Thread(() => LibassWorkerLoop(workerId: 0), maxStackSize: 2 * 1024 * 1024)
+                {
+                    IsBackground = true,
+                    Name = "NuvioLibassWorker0",
+                    Priority = ThreadPriority.Normal
+                };
+                _libassWorker0Thread = t0;
+                t0.Start();
+            }
+            if (_libass.IsDualWorkerAvailable && _libassWorker1Thread is null)
+            {
+                var t1 = new Thread(() => LibassWorkerLoop(workerId: 1), maxStackSize: 2 * 1024 * 1024)
+                {
+                    IsBackground = true,
+                    Name = "NuvioLibassWorker1",
+                    Priority = ThreadPriority.Normal
+                };
+                _libassWorker1Thread = t1;
+                t1.Start();
+            }
         }
     }
 
-    private void LibassWorkerLoop()
+    private long EstimateLivePtsForWorkerLocked(long nowTicks)
     {
-        long statsWindowStartTicks = Environment.TickCount64;
-        int statsRendered = 0;
-        double statsSumMs = 0;
-        double statsMaxMs = 0;
-        string statsLastDesc = "-";
-        int consecutiveHeavyFrames = 0;
-        long calmSinceTicks = 0;
+        long pts = _libassLatestLivePtsMs;
+        if (_cachedPlayerState == PlayerState.Playing && _libassLatestLiveTicks > 0)
+        {
+            long dt = Math.Clamp(nowTicks - _libassLatestLiveTicks, 0L, 400L);
+            pts += (long)Math.Round(dt * _playbackSpeed);
+        }
+        return Math.Max(0, pts);
+    }
+
+    private bool TryClaimLibassJob(int workerId, out long targetPtsMs, out int gen, out bool isForceImmediate)
+    {
+        targetPtsMs = -1;
+        gen = Volatile.Read(ref _libassGeneration);
+        isForceImmediate = false;
+
+        if (_disposed || !_isInPlaybackMode || !_libass.IsActiveTrackLoaded)
+        {
+            return false;
+        }
+
+        long now = Environment.TickCount64;
+        bool needTimingRefresh = false;
+        long timingQueryPts = 0;
+
+        lock (_libassWorkLock)
+        {
+            gen = Volatile.Read(ref _libassGeneration);
+
+            // 1. Pedido imediato (seek/pause/troca de faixa/fontes carregadas) sempre tem prioridade no Worker 0
+            if (workerId == 0 && _libassHasForceImmediate)
+            {
+                _libassHasForceImmediate = false;
+                if (_libassForceImmediateGen == gen)
+                {
+                    targetPtsMs = _libassForceImmediatePts;
+                    isForceImmediate = true;
+                    _libassWorker0Busy = true;
+                    _libassWorker0TargetPts = targetPtsMs;
+                    _libassScheduledThroughMs = targetPtsMs;
+                    _libassLastWorker0RunTicks = now;
+                    return true;
+                }
+            }
+
+            if (_isSeekInFlight || _cachedPlayerState != PlayerState.Playing)
+            {
+                return false;
+            }
+
+            // Respeita limite de memória/profundidade da fila PTS
+            if (_libassFrameQueue.Count >= LibassLookaheadPolicy.MaxQueuedFrames ||
+                _libassQueuedBytes >= LibassLookaheadPolicy.MaxQueuedBytes)
+            {
+                return false;
+            }
+
+            long livePtsMs = EstimateLivePtsForWorkerLocked(now);
+            long maxScheduled = _libassScheduledThroughMs;
+            if (_libassWorker0Busy && _libassWorker0TargetPts > maxScheduled) maxScheduled = _libassWorker0TargetPts;
+            if (_libassWorker1Busy && _libassWorker1TargetPts > maxScheduled) maxScheduled = _libassWorker1TargetPts;
+            if (_libassFrameQueue.Count > 0)
+            {
+                long lastQ = _libassFrameQueue[^1].TargetPtsMs;
+                if (lastQ > maxScheduled) maxScheduled = lastQ;
+            }
+
+            if (now - _libassLastTimingRefreshTicks >= 180)
+            {
+                needTimingRefresh = true;
+                timingQueryPts = Math.Max(livePtsMs, maxScheduled);
+                _libassLastTimingRefreshTicks = now;
+            }
+        }
+
+        // Atualiza a janela de eventos (<0,05 ms) fora do lock principal para evitar contenção com a UI thread
+        if (needTimingRefresh)
+        {
+            var refreshed = _libass.PeekTimingWindow(timingQueryPts);
+            if (refreshed.ActiveCount > 0 || refreshed.NextStartMs >= 0)
+            {
+                lock (_libassWorkLock)
+                {
+                    _libassLastKnownTiming = refreshed;
+                }
+            }
+        }
+
+        lock (_libassWorkLock)
+        {
+            if (_disposed || !_isInPlaybackMode || _isSeekInFlight || _cachedPlayerState != PlayerState.Playing)
+            {
+                return false;
+            }
+
+            gen = Volatile.Read(ref _libassGeneration);
+            if (_libassFrameQueue.Count >= LibassLookaheadPolicy.MaxQueuedFrames ||
+                _libassQueuedBytes >= LibassLookaheadPolicy.MaxQueuedBytes)
+            {
+                return false;
+            }
+
+            long livePtsMs = EstimateLivePtsForWorkerLocked(now);
+            long maxScheduled = _libassScheduledThroughMs;
+            if (_libassWorker0Busy && _libassWorker0TargetPts > maxScheduled) maxScheduled = _libassWorker0TargetPts;
+            if (_libassWorker1Busy && _libassWorker1TargetPts > maxScheduled) maxScheduled = _libassWorker1TargetPts;
+            if (_libassFrameQueue.Count > 0)
+            {
+                long lastQ = _libassFrameQueue[^1].TargetPtsMs;
+                if (lastQ > maxScheduled) maxScheduled = lastQ;
+            }
+
+            var timing = _libassLastKnownTiming;
+            double ema = _libassEmaRenderMs;
+
+            // Caso 1: Sem frame agendado cobrindo o relógio atual -> recuperação imediata sem renderizar frame já vencido!
+            if (maxScheduled < livePtsMs - 20)
+            {
+                if (workerId == 1 && !_libassWorker0Busy)
+                {
+                    return false; // deixa Worker 0 assumir primeiro (cache mais quente)
+                }
+
+                targetPtsMs = LibassLookaheadPolicy.ComputeCatchUpTargetPts(
+                    livePtsMs, ema, timing.MinActiveEndMs, timing.MaxActiveEndMs);
+                MarkWorkerClaimedLocked(workerId, targetPtsMs, now);
+                return true;
+            }
+
+            bool isAnimating = (now - _libassLastChangedRenderTicks) <= 700 &&
+                               (ema >= 14.0 || timing.ActiveCount > 1);
+
+            long nextBoundaryMs = -1;
+            if (timing.NextStartMs > maxScheduled) nextBoundaryMs = timing.NextStartMs;
+            if (timing.MinActiveEndMs > maxScheduled && (nextBoundaryMs < 0 || timing.MinActiveEndMs < nextBoundaryMs))
+            {
+                nextBoundaryMs = timing.MinActiveEndMs;
+            }
+
+            bool upcomingSceneCut = nextBoundaryMs > livePtsMs &&
+                                    nextBoundaryMs <= livePtsMs + LibassLookaheadPolicy.ScenePreRenderWindowMs;
+
+            // Worker 1 (2º núcleo ARM) só entra em ação em cenas pesadas/animadas ou pré-render de corte de cena
+            if (workerId == 1)
+            {
+                bool shouldAuxHelp = (isAnimating && ema >= 24.0) || (upcomingSceneCut && _libassWorker0Busy);
+                if (!shouldAuxHelp) return false;
+            }
+
+            // Caso 2: Animação / rolagem ativa -> lookahead contínuo nos 2 núcleos até o horizonte adaptativo
+            if (isAnimating)
+            {
+                int activeWorkers = (_libass.IsDualWorkerAvailable && ema >= 24.0) ? 2 : 1;
+                long stepMs = LibassLookaheadPolicy.ComputeAnimationStepMs(ema, activeWorkers);
+                long horizonMs = LibassLookaheadPolicy.ComputeLookaheadHorizonMs(ema);
+                long candidate = LibassLookaheadPolicy.SnapToSceneBoundary(
+                    maxScheduled + stepMs,
+                    maxScheduled,
+                    timing.MinActiveEndMs,
+                    timing.NextStartMs);
+
+                if (candidate <= livePtsMs + horizonMs && candidate <= livePtsMs + LibassLookaheadPolicy.ScenePreRenderWindowMs)
+                {
+                    targetPtsMs = candidate;
+                    MarkWorkerClaimedLocked(workerId, targetPtsMs, now);
+                    return true;
+                }
+            }
+
+            // Caso 3: CPU ociosa antes de um corte de cena -> PRÉ-RENDERIZA o 1º frame da nova cena com até 1,4s de antecedência!
+            if (upcomingSceneCut)
+            {
+                targetPtsMs = nextBoundaryMs + 10;
+                MarkWorkerClaimedLocked(workerId, targetPtsMs, now);
+                return true;
+            }
+
+            // Caso 4: Heartbeat leve (apenas Worker 0, ~25Hz) para detectar novos chunks ASS em diálogo calmo
+            if (workerId == 0 && maxScheduled < livePtsMs + 40 && (now - _libassLastWorker0RunTicks) >= 40)
+            {
+                targetPtsMs = livePtsMs + 16;
+                MarkWorkerClaimedLocked(workerId, targetPtsMs, now);
+                return true;
+            }
+
+            return false;
+        }
+    }
+
+    private void MarkWorkerClaimedLocked(int workerId, long targetPtsMs, long nowTicks)
+    {
+        if (targetPtsMs > _libassScheduledThroughMs)
+        {
+            _libassScheduledThroughMs = targetPtsMs;
+        }
+        if (workerId == 0)
+        {
+            _libassWorker0Busy = true;
+            _libassWorker0TargetPts = targetPtsMs;
+            _libassLastWorker0RunTicks = nowTicks;
+        }
+        else
+        {
+            _libassWorker1Busy = true;
+            _libassWorker1TargetPts = targetPtsMs;
+        }
+    }
+
+    private void LibassWorkerLoop(int workerId)
+    {
+        var signal = workerId == 0 ? _libassWorkSignal0 : _libassWorkSignal1;
         const int FallbackCanvasWidth = LibassNativeRenderer.LightCanvasWidth;   // 1280 (nunca 540p!)
         const int FallbackCanvasHeight = LibassNativeRenderer.LightCanvasHeight; // 720
 
         while (!_disposed)
         {
-            try
+            if (!TryClaimLibassJob(workerId, out long targetPtsMs, out int gen, out bool isForceImmediate))
             {
-                _libassWorkSignal.WaitOne(1000);
-            }
-            catch
-            {
-                if (_disposed) break;
+                try { signal.WaitOne(250); }
+                catch
+                {
+                    if (_disposed) break;
+                }
                 continue;
-            }
-            if (_disposed) break;
-
-            long renderTimeMs;
-            int gen;
-            lock (_libassWorkLock)
-            {
-                if (!_libassHasPendingWork) continue;
-                _libassHasPendingWork = false;
-                renderTimeMs = _libassPendingTimeMs;
-                gen = _libassPendingGen;
             }
 
             try
@@ -3900,145 +4118,439 @@ public sealed class TizenPlayerController : IDisposable
                     continue;
                 }
 
-                long frameStartTicks = Environment.TickCount64;
-                var frame = _libass.RenderFrame(renderTimeMs);
+                var frame = _libass.RenderFrame(targetPtsMs, useAuxWorker: workerId == 1);
                 double renderMs = frame.RenderMs;
                 long frameEndTicks = Environment.TickCount64;
 
-                // Atualiza média exponencial de latência para compensação de avanço (lead) em placas/celulares em movimento
-                if (frame.Changed)
+                if (gen != Volatile.Read(ref _libassGeneration) || _disposed)
                 {
-                    _libassEmaRenderMs = _libassEmaRenderMs <= 0.1
-                        ? renderMs
-                        : (_libassEmaRenderMs * 0.65) + (renderMs * 0.35);
+                    _libass.ReturnFrameBuffers(frame);
+                    continue;
+                }
 
-                    // Política conservadora de qualidade:
-                    // - NUNCA cai para 960x540 (arredondamento 2x abre frestas em máscaras \p1 e borra fontes finas).
-                    // - Protege typesetting de tela cheia / placas / celular (banda única alta >= 320px em 1080p),
-                    //   mantendo sempre 1920x1080 nativo para vedação exata de pixel e nitidez máxima!
-                    // - Só reduz para 1280x720 em sobrecarga extrema sustentada (8 frames seguidos >= 350ms
-                    //   fora de typesetting de tela, ex.: tempestade extrema de partículas/karaokê).
-                    bool isScreenTypesetting = frame.HasImage &&
-                                               frame.Band1 is null &&
-                                               frame.Band0 is { } singleBand &&
-                                               singleBand.Height >= (frame.CanvasHeight * 30 / 100);
+                bool shouldSwitchToFallback = false;
+                bool shouldRestoreFullHd = false;
+                bool restoredForTypesetting = false;
+                int heavyCountSnapshot = 0;
+                bool shouldWakePeer = false;
 
-                    if (renderMs >= 350.0 && !isScreenTypesetting && frame.CanvasWidth > FallbackCanvasWidth)
+                lock (_libassWorkLock)
+                {
+                    if (gen != Volatile.Read(ref _libassGeneration))
                     {
-                        consecutiveHeavyFrames++;
-                        calmSinceTicks = 0;
-                        if (consecutiveHeavyFrames >= 8)
-                        {
-                            if (_libass.SetActiveCanvasSize(FallbackCanvasWidth, FallbackCanvasHeight))
-                            {
-                                NuvioDiagnosticsLog.Write("SUB", $"libass modo leve ativado ({FallbackCanvasWidth}x{FallbackCanvasHeight}) após {consecutiveHeavyFrames} frames >=350ms ({renderMs:0.0}ms)");
-                            }
-                            consecutiveHeavyFrames = 0;
-                        }
+                        _libass.ReturnFrameBuffers(frame);
+                        continue;
                     }
-                    else
+
+                    // Atualiza timing conhecido se este frame for o mais avançado
+                    if (targetPtsMs >= _libassLastKnownTiming.NextStartMs || _libassLastKnownTiming.NextStartMs < 0 ||
+                        frame.MaxActiveEndMs >= 0 || frame.NextEventStartMs >= 0)
                     {
-                        consecutiveHeavyFrames = 0;
-                        if (frame.CanvasWidth < LibassNativeRenderer.DefaultCanvasWidth)
+                        _libassLastKnownTiming = new LibassTimingWindow(
+                            frame.MaxActiveEndMs,
+                            frame.MinActiveEndMs,
+                            frame.NextEventStartMs,
+                            frame.HasImage ? 1 : 0);
+                        _libassLastTimingRefreshTicks = frameEndTicks;
+                    }
+
+                    if (frame.Changed)
+                    {
+                        _libassLastChangedRenderTicks = frameEndTicks;
+                        _libassEmaRenderMs = _libassEmaRenderMs <= 0.1
+                            ? renderMs
+                            : (_libassEmaRenderMs * 0.65) + (renderMs * 0.35);
+
+                        // Política conservadora de qualidade:
+                        // - NUNCA cai para 960x540;
+                        // - Protege typesetting de tela/celular (banda única >=28% da altura) sempre em 1920x1080;
+                        // - Só cai para 1280x720 após 8 frames seguidos >=350ms fora de typesetting de tela.
+                        bool isScreenTypesetting = frame.IsLargeTypesetting;
+                        if (renderMs >= 350.0 && !isScreenTypesetting && frame.CanvasWidth > FallbackCanvasWidth)
                         {
-                            if (isScreenTypesetting)
+                            _libassConsecutiveHeavyFrames++;
+                            _libassCalmSinceTicks = 0;
+                            if (_libassConsecutiveHeavyFrames >= 8)
                             {
-                                if (_libass.SetActiveCanvasSize(LibassNativeRenderer.DefaultCanvasWidth, LibassNativeRenderer.DefaultCanvasHeight))
-                                {
-                                    NuvioDiagnosticsLog.Write("SUB", "libass restaurado para 1920x1080 (typesetting de tela)");
-                                }
-                                calmSinceTicks = 0;
+                                shouldSwitchToFallback = true;
+                                heavyCountSnapshot = _libassConsecutiveHeavyFrames;
+                                _libassConsecutiveHeavyFrames = 0;
                             }
-                            else if (!frame.HasImage || renderMs < 45.0)
+                        }
+                        else
+                        {
+                            _libassConsecutiveHeavyFrames = 0;
+                            if (frame.CanvasWidth < LibassNativeRenderer.DefaultCanvasWidth)
                             {
-                                if (calmSinceTicks == 0) calmSinceTicks = frameEndTicks;
-                                else if (frameEndTicks - calmSinceTicks >= 2500)
+                                if (isScreenTypesetting)
                                 {
-                                    if (_libass.SetActiveCanvasSize(LibassNativeRenderer.DefaultCanvasWidth, LibassNativeRenderer.DefaultCanvasHeight))
+                                    shouldRestoreFullHd = true;
+                                    restoredForTypesetting = true;
+                                    _libassCalmSinceTicks = 0;
+                                }
+                                else if (!frame.HasImage || renderMs < 45.0)
+                                {
+                                    if (_libassCalmSinceTicks == 0) _libassCalmSinceTicks = frameEndTicks;
+                                    else if (frameEndTicks - _libassCalmSinceTicks >= 2500)
                                     {
-                                        NuvioDiagnosticsLog.Write("SUB", "libass restaurado para 1920x1080");
+                                        shouldRestoreFullHd = true;
+                                        _libassCalmSinceTicks = 0;
                                     }
-                                    calmSinceTicks = 0;
+                                }
+                                else
+                                {
+                                    _libassCalmSinceTicks = 0;
                                 }
                             }
-                            else
-                            {
-                                calmSinceTicks = 0;
-                            }
                         }
-                    }
-                }
-                else if (_libass.CanvasWidth < LibassNativeRenderer.DefaultCanvasWidth)
-                {
-                    if (calmSinceTicks == 0) calmSinceTicks = frameEndTicks;
-                    else if (frameEndTicks - calmSinceTicks >= 2500)
-                    {
-                        if (_libass.SetActiveCanvasSize(LibassNativeRenderer.DefaultCanvasWidth, LibassNativeRenderer.DefaultCanvasHeight))
+
+                        // Descarte imediato se o frame JÁ nasceu vencido após um corte de cena!
+                        long liveNowPts = EstimateLivePtsForWorkerLocked(frameEndTicks);
+                        if (!isForceImmediate &&
+                            LibassLookaheadPolicy.IsFrameExpired(liveNowPts, frame.HasImage, frame.IsLargeTypesetting, frame.MaxActiveEndMs, frame.MinActiveEndMs))
                         {
-                            NuvioDiagnosticsLog.Write("SUB", "libass restaurado para 1920x1080");
+                            _libassStatsDrops++;
+                            _libass.ReturnFrameBuffers(frame);
                         }
-                        calmSinceTicks = 0;
-                    }
-                }
-
-                // Cadência medida a partir do INÍCIO do frame (evita somar renderMs + sleep e cair para 6-10 FPS):
-                // - ~31 FPS (32 ms/frame) durante animações/karaokê (mais fluido que 23.976 FPS do anime)
-                // - só adiciona pequena folga de 10 ms após o fim se o frame exceder 45 ms em pico extremo
-                long nextFromStart = frameStartTicks + 32;
-                long nextMinGap = renderMs >= 45.0 ? frameEndTicks + 10 : frameEndTicks;
-                Volatile.Write(ref _libassNextAllowedTicks, Math.Max(nextFromStart, nextMinGap));
-
-                if (frame.Changed)
-                {
-                    statsRendered++;
-                    statsSumMs += renderMs;
-                    if (renderMs > statsMaxMs) statsMaxMs = renderMs;
-                    if (frame.Band0 is { } b0)
-                    {
-                        statsLastDesc = frame.Band1 is { } b1
-                            ? $"{b0.Width}x{b0.Height}+{b1.Width}x{b1.Height}@{frame.CanvasWidth}x{frame.CanvasHeight}"
-                            : $"{b0.Width}x{b0.Height}@{frame.CanvasWidth}x{frame.CanvasHeight}";
-                    }
-                    else
-                    {
-                        statsLastDesc = "empty";
-                    }
-
-                    long nowStats = Environment.TickCount64;
-                    if (nowStats - statsWindowStartTicks >= 5000)
-                    {
-                        double avgMs = statsRendered > 0 ? statsSumMs / statsRendered : 0;
-                        NuvioDiagnosticsLog.Write("SUB", $"libass 5s: frames={statsRendered}, avg={avgMs:0.0}ms, max={statsMaxMs:0.0}ms, last={statsLastDesc}, {NuvioDiagnosticsLog.GetProcessMemorySummary()}");
-                        statsWindowStartTicks = nowStats;
-                        statsRendered = 0;
-                        statsSumMs = 0;
-                        statsMaxMs = 0;
-                    }
-                }
-
-                if (frame.Changed && gen == Volatile.Read(ref _libassGeneration) && !_disposed)
-                {
-                    // Publica direto no slot pronto (lido no próximo tick de 16ms do _libassTimer na UI thread,
-                    // sem alocar closure/delegate por frame e sempre exibindo o frame mais recente!)
-                    lock (_libassWorkLock)
-                    {
-                        if (gen == Volatile.Read(ref _libassGeneration))
+                        else
                         {
-                            _libassReadyFrame = frame;
-                            _libassReadyGen = gen;
-                            _libassHasReadyFrame = true;
+                            InsertQueuedLibassFrameLocked(frame);
+                        }
+
+                        // Telemetria 5s com breakdown ass vs blend + fila + descartes
+                        _libassStatsRendered++;
+                        _libassStatsSumMs += renderMs;
+                        _libassStatsAssSumMs += frame.AssMs;
+                        _libassStatsBlendSumMs += frame.BlendMs;
+                        if (renderMs > _libassStatsMaxMs) _libassStatsMaxMs = renderMs;
+                        if (frame.Band0 is { } b0)
+                        {
+                            _libassStatsLastDesc = frame.Band1 is { } b1
+                                ? $"{b0.Width}x{b0.Height}+{b1.Width}x{b1.Height}@{frame.CanvasWidth}x{frame.CanvasHeight}"
+                                : $"{b0.Width}x{b0.Height}@{frame.CanvasWidth}x{frame.CanvasHeight}";
+                        }
+                        else
+                        {
+                            _libassStatsLastDesc = "empty";
+                        }
+
+                        if (frameEndTicks - _libassStatsWindowStartTicks >= 5000)
+                        {
+                            double avgMs = _libassStatsRendered > 0 ? _libassStatsSumMs / _libassStatsRendered : 0;
+                            double avgAss = _libassStatsRendered > 0 ? _libassStatsAssSumMs / _libassStatsRendered : 0;
+                            double avgBlend = _libassStatsRendered > 0 ? _libassStatsBlendSumMs / _libassStatsRendered : 0;
+                            NuvioDiagnosticsLog.Write(
+                                "SUB",
+                                $"libass 5s: frames={_libassStatsRendered}, avg={avgMs:0.0}ms (ass={avgAss:0.0}ms, blend={avgBlend:0.0}ms), max={_libassStatsMaxMs:0.0}ms, q={_libassFrameQueue.Count}, drops={_libassStatsDrops}, last={_libassStatsLastDesc}, {NuvioDiagnosticsLog.GetProcessMemorySummary()}");
+                            _libassStatsWindowStartTicks = frameEndTicks;
+                            _libassStatsRendered = 0;
+                            _libassStatsDrops = 0;
+                            _libassStatsSumMs = 0;
+                            _libassStatsAssSumMs = 0;
+                            _libassStatsBlendSumMs = 0;
+                            _libassStatsMaxMs = 0;
+                        }
+
+                        if (_libassEmaRenderMs >= 24.0 && _libassFrameQueue.Count < LibassLookaheadPolicy.MaxQueuedFrames)
+                        {
+                            shouldWakePeer = true;
                         }
                     }
+                    else if (_libass.CanvasWidth < LibassNativeRenderer.DefaultCanvasWidth)
+                    {
+                        if (_libassCalmSinceTicks == 0) _libassCalmSinceTicks = frameEndTicks;
+                        else if (frameEndTicks - _libassCalmSinceTicks >= 2500)
+                        {
+                            shouldRestoreFullHd = true;
+                            _libassCalmSinceTicks = 0;
+                        }
+                    }
+                }
+
+                if (shouldSwitchToFallback)
+                {
+                    if (_libass.SetActiveCanvasSize(FallbackCanvasWidth, FallbackCanvasHeight))
+                    {
+                        NuvioDiagnosticsLog.Write("SUB", $"libass modo leve ativado ({FallbackCanvasWidth}x{FallbackCanvasHeight}) após {heavyCountSnapshot} frames >=350ms ({renderMs:0.0}ms)");
+                    }
+                }
+                else if (shouldRestoreFullHd)
+                {
+                    if (_libass.SetActiveCanvasSize(LibassNativeRenderer.DefaultCanvasWidth, LibassNativeRenderer.DefaultCanvasHeight))
+                    {
+                        NuvioDiagnosticsLog.Write("SUB", restoredForTypesetting ? "libass restaurado para 1920x1080 (typesetting de tela)" : "libass restaurado para 1920x1080");
+                    }
+                }
+
+                if (shouldWakePeer)
+                {
+                    try { (workerId == 0 ? _libassWorkSignal1 : _libassWorkSignal0).Set(); } catch { }
                 }
             }
             catch (Exception ex)
             {
-                NuvioDiagnosticsLog.Write("SUB", $"libass worker erro: {ex.GetType().Name}: {ex.Message}");
+                NuvioDiagnosticsLog.Write("SUB", $"libass worker#{workerId} erro: {ex.GetType().Name}: {ex.Message}");
             }
             finally
             {
-                Interlocked.Exchange(ref _libassRenderInFlight, 0);
+                lock (_libassWorkLock)
+                {
+                    if (workerId == 0)
+                    {
+                        _libassWorker0Busy = false;
+                        _libassWorker0TargetPts = -1;
+                    }
+                    else
+                    {
+                        _libassWorker1Busy = false;
+                        _libassWorker1TargetPts = -1;
+                    }
+                }
             }
+        }
+    }
+
+    private void InsertQueuedLibassFrameLocked(LibassFrameResult frame)
+    {
+        int idx = _libassFrameQueue.Count;
+        while (idx > 0 && _libassFrameQueue[idx - 1].TargetPtsMs > frame.TargetPtsMs)
+        {
+            idx--;
+        }
+        // Se já existe frame exatamente no mesmo PTS, substitui pelo novo e devolve buffers do antigo
+        if (idx > 0 && _libassFrameQueue[idx - 1].TargetPtsMs == frame.TargetPtsMs)
+        {
+            var old = _libassFrameQueue[idx - 1];
+            _libassQueuedBytes = Math.Max(0, _libassQueuedBytes - old.TotalByteCount);
+            _libass.ReturnFrameBuffers(old);
+            _libassFrameQueue[idx - 1] = frame;
+            _libassQueuedBytes += frame.TotalByteCount;
+            return;
+        }
+
+        _libassFrameQueue.Insert(idx, frame);
+        _libassQueuedBytes += frame.TotalByteCount;
+
+        // Mantém fila estritamente dentro do teto de profundidade/RAM (descarta o mais antigo já ultrapassado se necessário)
+        while (_libassFrameQueue.Count > LibassLookaheadPolicy.MaxQueuedFrames + 2 ||
+               (_libassFrameQueue.Count > 2 && _libassQueuedBytes > LibassLookaheadPolicy.MaxQueuedBytes + 6L * 1024 * 1024))
+        {
+            var dropped = _libassFrameQueue[0];
+            _libassFrameQueue.RemoveAt(0);
+            _libassQueuedBytes = Math.Max(0, _libassQueuedBytes - dropped.TotalByteCount);
+            _libassStatsDrops++;
+            _libass.ReturnFrameBuffers(dropped);
+        }
+    }
+
+    private void InvalidateQueuedFramesFromPts(long startPtsMs)
+    {
+        List<LibassFrameResult>? toReturn = null;
+        bool wakeWorkers = false;
+
+        lock (_libassWorkLock)
+        {
+            if (_libassScheduledThroughMs < startPtsMs) return;
+            long livePts = _libassLatestLivePtsMs;
+            if (startPtsMs < livePts - 2000) return;
+
+            for (int i = _libassFrameQueue.Count - 1; i >= 0; i--)
+            {
+                if (_libassFrameQueue[i].TargetPtsMs >= startPtsMs)
+                {
+                    var f = _libassFrameQueue[i];
+                    _libassFrameQueue.RemoveAt(i);
+                    _libassQueuedBytes = Math.Max(0, _libassQueuedBytes - f.TotalByteCount);
+                    toReturn ??= new List<LibassFrameResult>(4);
+                    toReturn.Add(f);
+                }
+            }
+
+            long rewindTo = Math.Max(livePts - 30, startPtsMs - 1);
+            if (rewindTo < _libassScheduledThroughMs)
+            {
+                _libassScheduledThroughMs = rewindTo;
+                wakeWorkers = true;
+            }
+        }
+
+        if (toReturn is not null)
+        {
+            foreach (var f in toReturn) _libass.ReturnFrameBuffers(f);
+        }
+        if (wakeWorkers)
+        {
+            try { _libassWorkSignal0.Set(); } catch { }
+        }
+    }
+
+    private void FlushLibassQueueAndDisplayState()
+    {
+        List<LibassFrameResult>? toReturn = null;
+        lock (_libassWorkLock)
+        {
+            if (_libassFrameQueue.Count > 0)
+            {
+                toReturn = new List<LibassFrameResult>(_libassFrameQueue);
+                _libassFrameQueue.Clear();
+            }
+            _libassQueuedBytes = 0;
+            _libassScheduledThroughMs = -1;
+            _libassHasForceImmediate = false;
+            _libassLastChangedRenderTicks = 0;
+            _libassLastKnownTiming = new LibassTimingWindow(-1, -1, -1, 0);
+            _libassLastTimingRefreshTicks = 0;
+            _libassDisplayedHasImage = false;
+            _libassDisplayedIsLargeTypesetting = false;
+            _libassDisplayedMaxEndMs = -1;
+            _libassDisplayedMinEndMs = -1;
+            _libassConsecutiveHeavyFrames = 0;
+            _libassCalmSinceTicks = 0;
+        }
+        if (toReturn is not null)
+        {
+            foreach (var f in toReturn) _libass.ReturnFrameBuffers(f);
+        }
+    }
+
+    private long GetCurrentLibassVideoPtsMs(long nowTicks, bool useInterpolatedTime)
+    {
+        long basePosMs;
+        if (useInterpolatedTime && _libassClockInitialized && _cachedPlayerState == PlayerState.Playing)
+        {
+            basePosMs = (long)Math.Round(AdvanceLibassClockInternal(nowTicks));
+        }
+        else
+        {
+            basePosMs = _lastPositionMs;
+        }
+        long delay = _libass.IsLiveEmbeddedMode
+            ? (_libassHasRealMkvDemuxChunks ? _subtitleDelayMs : 0)
+            : _subtitleDelayMs;
+        return Math.Max(0, basePosMs + delay);
+    }
+
+    private void PresentDueLibassFramesOnUiThread()
+    {
+        long now = Environment.TickCount64;
+        bool isPlaying = _cachedPlayerState == PlayerState.Playing && !_isSeekInFlight;
+        long livePtsMs = GetCurrentLibassVideoPtsMs(now, useInterpolatedTime: isPlaying);
+
+        LibassFrameResult? toPresent = null;
+        List<LibassFrameResult>? toReturn = null;
+        bool shouldClearExpiredNow = false;
+        bool wake0 = false;
+        bool wake1 = false;
+
+        lock (_libassWorkLock)
+        {
+            _libassLatestLivePtsMs = livePtsMs;
+            _libassLatestLiveTicks = now;
+
+            // Consome todos os frames cuja hora (PTS) chegou (tolerância de 1 VSync = 18ms)
+            int dueCount = 0;
+            while (dueCount < _libassFrameQueue.Count &&
+                   _libassFrameQueue[dueCount].TargetPtsMs <= livePtsMs + LibassLookaheadPolicy.PresentEarlyToleranceMs)
+            {
+                dueCount++;
+            }
+
+            if (dueCount > 0)
+            {
+                // Mantém o frame mais recente válido dentro dos vencidos; descarta os mais antigos
+                for (int i = 0; i < dueCount; i++)
+                {
+                    var f = _libassFrameQueue[i];
+                    _libassQueuedBytes = Math.Max(0, _libassQueuedBytes - f.TotalByteCount);
+
+                    bool isNewest = i == dueCount - 1;
+                    bool expired = isPlaying && LibassLookaheadPolicy.IsFrameExpired(
+                        livePtsMs, f.HasImage, f.IsLargeTypesetting, f.MaxActiveEndMs, f.MinActiveEndMs);
+
+                    if (isNewest && !expired)
+                    {
+                        toPresent = f;
+                    }
+                    else
+                    {
+                        if (expired || !isNewest) _libassStatsDrops++;
+                        toReturn ??= new List<LibassFrameResult>(dueCount);
+                        toReturn.Add(f);
+                    }
+                }
+                _libassFrameQueue.RemoveRange(0, dueCount);
+            }
+
+            if (toPresent is { } pres)
+            {
+                _libassDisplayedHasImage = pres.HasImage;
+                _libassDisplayedIsLargeTypesetting = pres.IsLargeTypesetting;
+                _libassDisplayedMaxEndMs = pres.MaxActiveEndMs;
+                _libassDisplayedMinEndMs = pres.MinActiveEndMs;
+            }
+            else if (isPlaying && _libassDisplayedHasImage &&
+                     LibassLookaheadPolicy.IsFrameExpired(
+                         livePtsMs,
+                         hasImage: true,
+                         _libassDisplayedIsLargeTypesetting,
+                         _libassDisplayedMaxEndMs,
+                         _libassDisplayedMinEndMs))
+            {
+                // Watchdog de corte de cena a 60 Hz: oculta o overlay vencido em ≤16ms SEM esperar o worker!
+                _libassDisplayedHasImage = false;
+                _libassDisplayedIsLargeTypesetting = false;
+                _libassDisplayedMaxEndMs = -1;
+                _libassDisplayedMinEndMs = -1;
+                shouldClearExpiredNow = true;
+            }
+
+            if (isPlaying && _libassFrameQueue.Count < LibassLookaheadPolicy.MaxQueuedFrames &&
+                _libassQueuedBytes < LibassLookaheadPolicy.MaxQueuedBytes)
+            {
+                if (!_libassWorker0Busy) wake0 = true;
+                if (_libass.IsDualWorkerAvailable && !_libassWorker1Busy &&
+                    (_libassEmaRenderMs >= 24.0 || _libassWorker0Busy))
+                {
+                    wake1 = true;
+                }
+            }
+        }
+
+        if (toReturn is not null)
+        {
+            foreach (var old in toReturn) _libass.ReturnFrameBuffers(old);
+        }
+
+        if (toPresent is { } presentFrame)
+        {
+            try
+            {
+                LibassFrameRendered?.Invoke(presentFrame);
+            }
+            finally
+            {
+                _libass.ReturnFrameBuffers(presentFrame);
+            }
+        }
+        else if (shouldClearExpiredNow)
+        {
+            var empty = new LibassFrameResult(
+                Changed: true,
+                HasImage: false,
+                CanvasWidth: _libass.CanvasWidth,
+                CanvasHeight: _libass.CanvasHeight,
+                Band0: null,
+                Band1: null,
+                RenderMs: 0,
+                TargetPtsMs: livePtsMs);
+            LibassFrameRendered?.Invoke(empty);
+        }
+
+        if (wake0 || wake1)
+        {
+            EnsureLibassWorkersStarted();
+            if (wake0) { try { _libassWorkSignal0.Set(); } catch { } }
+            if (wake1) { try { _libassWorkSignal1.Set(); } catch { } }
         }
     }
 
@@ -4047,16 +4559,23 @@ public sealed class TizenPlayerController : IDisposable
         long clamped = Math.Max(0, positionMs);
         _libassClockMs = clamped;
         _libassClockTicks = Environment.TickCount64;
-        _libassLastRenderedMs = clamped;
         _libassClockRateFactor = 1.0;
         _libassEmaRenderMs = 0.0;
         _libassClockInitialized = true;
+        lock (_libassWorkLock)
+        {
+            long delay = _libass.IsLiveEmbeddedMode
+                ? (_libassHasRealMkvDemuxChunks ? _subtitleDelayMs : 0)
+                : _subtitleDelayMs;
+            _libassLatestLivePtsMs = Math.Max(0, clamped + delay);
+            _libassLatestLiveTicks = _libassClockTicks;
+        }
     }
 
     /// <summary>
     /// Relógio PLL monotônico para o libass: a API GetPlayPosition() da Samsung atualiza em degraus grossos
     /// (~80-250ms). Sem suavização, o relógio interpolado volta para trás 4x por segundo e faz letras de
-    /// karaokê piscarem (sumirem e reaparecerem). Aqui só ajustamos suavemente a taxa (0.82x..1.08x) e
+    /// karaokê piscarem (sumirem e reaparecerem). Aqui só ajustamos suavemente a taxa (0.80x..1.06x) e
     /// nunca retrocedemos durante reprodução contínua.
     /// </summary>
     private void UpdateLibassClockFromPlayer(long reportedPosMs, long nowTicks)
@@ -4072,20 +4591,18 @@ public sealed class TizenPlayerController : IDisposable
 
         if (Math.Abs(drift) >= 600.0)
         {
-            // Salto real (seek concluído / recuperação de stall): sincroniza direto
             ResetLibassClock(reportedPosMs);
+            FlushLibassQueueAndDisplayState();
             return;
         }
 
         if (drift > 40.0)
         {
-            // Relógio atrasado em relação ao áudio/vídeo: avança suavemente sem pulo brusco
             _libassClockMs += drift * 0.40;
             _libassClockRateFactor = 1.06;
         }
         else if (drift < -40.0)
         {
-            // Player reportou ligeiramente atrás do wall-clock: desacelera suavemente SEM voltar atrás!
             _libassClockRateFactor = drift < -120.0 ? 0.80 : 0.90;
         }
         else
@@ -4111,61 +4628,42 @@ public sealed class TizenPlayerController : IDisposable
         if (_disposed || !_isInPlaybackMode || !_libass.IsActiveTrackLoaded) return;
 
         long now = Environment.TickCount64;
-        if (!forceImmediate && now < Volatile.Read(ref _libassNextAllowedTicks))
+        if (forceImmediate)
         {
-            return;
-        }
-
-        // Single-flight em background: se o frame anterior ainda está rasterizando no libass,
-        // pula este tick em <1us sem enfileirar e SEM NUNCA travar a UI thread!
-        if (Interlocked.CompareExchange(ref _libassRenderInFlight, 1, 0) != 0)
-        {
-            return;
-        }
-
-        long basePosMs;
-        if (useInterpolatedTime && _libassClockInitialized)
-        {
-            double smoothMs = AdvanceLibassClockInternal(now);
-            // Compensa a latência de rasterização/upload (lead) para que placas/telas em movimento
-            // (ex.: celular em Kaguya-sama) pousem alinhadas ao quadro de vídeo exibido na tela!
-            double ema = _libassEmaRenderMs;
-            long leadMs = ema > 35.0 ? Math.Clamp((long)Math.Round(ema * 0.55), 0L, 85L) : 0L;
-            basePosMs = Math.Max(_libassLastRenderedMs, (long)Math.Round(smoothMs) + leadMs);
-            _libassLastRenderedMs = basePosMs;
-        }
-        else
-        {
-            basePosMs = _lastPositionMs;
-            if (forceImmediate)
+            ResetLibassClock(_lastPositionMs);
+            FlushLibassQueueAndDisplayState();
+            long targetPts = GetCurrentLibassVideoPtsMs(now, useInterpolatedTime: false);
+            EnsureLibassWorkersStarted();
+            lock (_libassWorkLock)
             {
-                ResetLibassClock(basePosMs);
+                _libassLatestLivePtsMs = targetPts;
+                _libassLatestLiveTicks = now;
+                _libassForceImmediatePts = targetPts;
+                _libassForceImmediateGen = Volatile.Read(ref _libassGeneration);
+                _libassHasForceImmediate = true;
             }
+            try { _libassWorkSignal0.Set(); } catch { }
+            return;
         }
-        long renderTimeMs = _libass.IsLiveEmbeddedMode
-            ? Math.Max(0, basePosMs + (_libassHasRealMkvDemuxChunks ? _subtitleDelayMs : 0))
-            : Math.Max(0, basePosMs + _subtitleDelayMs);
 
-        EnsureLibassWorkerStarted();
+        long livePts = GetCurrentLibassVideoPtsMs(now, useInterpolatedTime);
+        EnsureLibassWorkersStarted();
         lock (_libassWorkLock)
         {
-            _libassPendingTimeMs = renderTimeMs;
-            _libassPendingGen = Volatile.Read(ref _libassGeneration);
-            _libassHasPendingWork = true;
+            _libassLatestLivePtsMs = livePts;
+            _libassLatestLiveTicks = now;
         }
-        try { _libassWorkSignal.Set(); }
-        catch { Interlocked.Exchange(ref _libassRenderInFlight, 0); }
+        try { _libassWorkSignal0.Set(); } catch { }
+        if (_libass.IsDualWorkerAvailable)
+        {
+            try { _libassWorkSignal1.Set(); } catch { }
+        }
     }
 
     private void EmitLibassEmpty()
     {
         Interlocked.Increment(ref _libassGeneration);
-        Volatile.Write(ref _libassNextAllowedTicks, 0);
-        lock (_libassWorkLock)
-        {
-            _libassHasReadyFrame = false;
-            _libassReadyFrame = default;
-        }
+        FlushLibassQueueAndDisplayState();
 
         var empty = new LibassFrameResult(
             Changed: true,
@@ -4276,9 +4774,13 @@ public sealed class TizenPlayerController : IDisposable
 
         try { _telemetryTimer?.Stop(); _telemetryTimer?.Dispose(); } catch { /* ignore */ }
         try { _libassTimer?.Stop(); _libassTimer?.Dispose(); } catch { /* ignore */ }
-        try { _libassWorkSignal.Set(); } catch { /* ignore */ }
-        try { _libassWorkerThread?.Join(250); } catch { /* ignore */ }
-        try { _libassWorkSignal.Dispose(); } catch { /* ignore */ }
+        try { _libassWorkSignal0.Set(); } catch { /* ignore */ }
+        try { _libassWorkSignal1.Set(); } catch { /* ignore */ }
+        try { _libassWorker0Thread?.Join(250); } catch { /* ignore */ }
+        try { _libassWorker1Thread?.Join(250); } catch { /* ignore */ }
+        try { _libassWorkSignal0.Dispose(); } catch { /* ignore */ }
+        try { _libassWorkSignal1.Dispose(); } catch { /* ignore */ }
+        FlushLibassQueueAndDisplayState();
         _activePlayCts?.Cancel();
         _activePlayCts?.Dispose();
         try
