@@ -1,6 +1,7 @@
 using System.Net;
 using System.Net.NetworkInformation;
 using System.Net.Sockets;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
@@ -12,79 +13,178 @@ namespace Nuvio.Tizen.Core.Server;
 public sealed class LanControlCallbacks
 {
     public Func<LanConfigSnapshot>? GetConfig { get; init; }
-    public Func<string?, string?, string?, Task<string?>>? ConfigureServerAsync { get; init; }
     public Func<Task<DeviceLoginSession?>>? StartTvLoginAsync { get; init; }
-    public Func<string, string, Task<string?>>? EmailLoginAsync { get; init; }
     public Func<Task<string?>>? SyncNowAsync { get; init; }
-    public Func<Task>? LogoutAsync { get; init; }
     public Func<string, Task<string?>>? AddAddonAsync { get; init; }
     public Func<string, Task>? RemoveAddonAsync { get; init; }
-    public Func<string?, string?, string?, Task>? SaveDebridKeysAsync { get; init; }
     public Action<string>? SearchRequested { get; init; }
 }
 
+public sealed record LanServerStateSnapshot(
+    bool IsRunning,
+    string BaseUrl,
+    string AccessPin,
+    DateTimeOffset? ExpiresAtUtc)
+{
+    public string FormattedPin =>
+        AccessPin.Length == 6 ? $"{AccessPin[..3]} {AccessPin[3..]}" : AccessPin;
+
+    public int RemainingSeconds =>
+        IsRunning && ExpiresAtUtc is { } exp
+            ? Math.Max(0, (int)Math.Ceiling((exp - DateTimeOffset.UtcNow).TotalSeconds))
+            : 0;
+}
+
 /// <summary>
-/// LAN HTTP server (default port 8787) providing mobile remote configuration for
-/// Nuvio Supabase login/sync, Stremio addons, Debrid keys, TV search, direct stream testing,
-/// and live telemetry.
+/// On-demand, PIN-protected LAN companion &amp; live-diagnostics HTTP server (default port 8787).
+/// Security properties:
+/// - OFF by default at app startup (zero listening sockets until user enables in Settings -> Diagnostics).
+/// - Generates a fresh cryptographic 6-digit PIN on every Start(); required via X-Nuvio-Pin on all /api/* calls.
+/// - Constant-time PIN verification + brute-force lockout (5 failures -> 60s lockout).
+/// - Strict Host validation (blocks DNS rebinding) and Origin/Sec-Fetch-Site validation (blocks CSRF).
+/// - Least-privilege surface: no remote playback injection, no remote backend override, no plaintext passwords/Debrid keys, no remote logout.
+/// - Automatic session timeout (default 10 minutes) that closes the socket and clears the PIN.
 /// </summary>
 public sealed class LanControlServer : IDisposable
 {
+    public static readonly TimeSpan DefaultSessionTimeout = TimeSpan.FromMinutes(10);
+    private const int MaxBodyBytes = 64 * 1024;
+    private const int MaxFailedPinAttempts = 5;
+    private static readonly TimeSpan PinLockoutDuration = TimeSpan.FromSeconds(60);
+
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web)
     {
         WriteIndented = false
     };
 
+    private readonly object _gate = new();
     private readonly Func<LanStatusResponse> _statusProvider;
-    private readonly Action<StreamPlaybackRequest> _onPlayRequested;
-    private readonly Action<LanCommandRequest> _onCommandRequested;
     private readonly LanControlCallbacks _callbacks;
-    private readonly CancellationTokenSource _cts = new();
     private readonly int _requestedPort;
+    private readonly TimeSpan _sessionTimeout;
 
     private TcpListener? _listener;
-    private Task? _acceptTask;
+    private CancellationTokenSource? _sessionCts;
+    private Timer? _expiryTimer;
     private int _disposed;
 
+    private int _failedPinAttempts;
+    private DateTimeOffset _lockoutUntilUtc = DateTimeOffset.MinValue;
+
+    public bool IsRunning { get; private set; }
     public int Port { get; private set; }
     public string LanAddress { get; private set; } = "127.0.0.1";
-    public string BaseUrl => Port > 0 ? $"http://{LanAddress}:{Port}" : string.Empty;
+    public string AccessPin { get; private set; } = string.Empty;
+    public DateTimeOffset? ExpiresAtUtc { get; private set; }
+    public string BaseUrl => IsRunning && Port > 0 ? $"http://{LanAddress}:{Port}" : string.Empty;
+
+    public event Action<LanServerStateSnapshot>? StateChanged;
 
     public LanControlServer(
         Func<LanStatusResponse> statusProvider,
-        Action<StreamPlaybackRequest> onPlayRequested,
-        Action<LanCommandRequest> onCommandRequested,
         int port = 8787,
-        LanControlCallbacks? callbacks = null)
+        LanControlCallbacks? callbacks = null,
+        TimeSpan? sessionTimeout = null)
     {
         _statusProvider = statusProvider;
-        _onPlayRequested = onPlayRequested;
-        _onCommandRequested = onCommandRequested;
         _requestedPort = port;
         _callbacks = callbacks ?? new LanControlCallbacks();
+        _sessionTimeout = sessionTimeout is { } t && t > TimeSpan.Zero ? t : DefaultSessionTimeout;
+    }
+
+    public LanServerStateSnapshot GetStateSnapshot()
+    {
+        lock (_gate)
+        {
+            return new LanServerStateSnapshot(IsRunning, BaseUrl, AccessPin, ExpiresAtUtc);
+        }
     }
 
     public void Start()
     {
-        if (_listener is not null)
+        LanServerStateSnapshot snapshot;
+        lock (_gate)
         {
-            return;
+            if (Volatile.Read(ref _disposed) != 0 || IsRunning)
+            {
+                return;
+            }
+
+            TcpListener listener;
+            try
+            {
+                listener = new TcpListener(IPAddress.Any, _requestedPort);
+                listener.Start(32);
+            }
+            catch (SocketException) when (_requestedPort != 0)
+            {
+                listener = new TcpListener(IPAddress.Any, 0);
+                listener.Start(32);
+            }
+
+            var cts = new CancellationTokenSource();
+            _listener = listener;
+            _sessionCts = cts;
+            Port = ((IPEndPoint)listener.LocalEndpoint).Port;
+            LanAddress = GetLocalLanIpAddress();
+            AccessPin = RandomNumberGenerator.GetInt32(100_000, 1_000_000).ToString("D6");
+            ExpiresAtUtc = DateTimeOffset.UtcNow.Add(_sessionTimeout);
+            _failedPinAttempts = 0;
+            _lockoutUntilUtc = DateTimeOffset.MinValue;
+            IsRunning = true;
+
+            _expiryTimer?.Dispose();
+            _expiryTimer = new Timer(_ => Stop(), null, _sessionTimeout, Timeout.InfiniteTimeSpan);
+
+            snapshot = new LanServerStateSnapshot(true, BaseUrl, AccessPin, ExpiresAtUtc);
+            _ = Task.Run(() => AcceptLoopAsync(listener, cts.Token));
         }
 
-        try
+        NuvioDiagnosticsLog.Write("LAN", $"Servidor temporário ativado em {snapshot.BaseUrl} (expira em {(int)_sessionTimeout.TotalMinutes} min)");
+        StateChanged?.Invoke(snapshot);
+    }
+
+    public void Stop()
+    {
+        LanServerStateSnapshot? snapshot = null;
+        TcpListener? listenerToStop;
+        CancellationTokenSource? ctsToCancel;
+        Timer? timerToDispose;
+
+        lock (_gate)
         {
-            _listener = new TcpListener(IPAddress.Any, _requestedPort);
-            _listener.Start(32);
-        }
-        catch (SocketException) when (_requestedPort != 0)
-        {
-            _listener = new TcpListener(IPAddress.Any, 0);
-            _listener.Start(32);
+            if (!IsRunning && _listener is null)
+            {
+                return;
+            }
+
+            IsRunning = false;
+            Port = 0;
+            AccessPin = string.Empty;
+            ExpiresAtUtc = null;
+            _failedPinAttempts = 0;
+            _lockoutUntilUtc = DateTimeOffset.MinValue;
+
+            listenerToStop = _listener;
+            _listener = null;
+            ctsToCancel = _sessionCts;
+            _sessionCts = null;
+            timerToDispose = _expiryTimer;
+            _expiryTimer = null;
+
+            snapshot = new LanServerStateSnapshot(false, string.Empty, string.Empty, null);
         }
 
-        Port = ((IPEndPoint)_listener.LocalEndpoint).Port;
-        LanAddress = GetLocalLanIpAddress();
-        _acceptTask = Task.Run(() => AcceptLoopAsync(_cts.Token));
+        try { timerToDispose?.Dispose(); } catch { }
+        try { ctsToCancel?.Cancel(); } catch { }
+        try { listenerToStop?.Stop(); } catch { }
+        try { ctsToCancel?.Dispose(); } catch { }
+
+        NuvioDiagnosticsLog.Write("LAN", "Servidor temporário desativado (porta fechada)");
+        if (snapshot is not null)
+        {
+            StateChanged?.Invoke(snapshot);
+        }
     }
 
     public static string GetLocalLanIpAddress()
@@ -131,20 +231,55 @@ public sealed class LanControlServer : IDisposable
         return "127.0.0.1";
     }
 
-    private async Task AcceptLoopAsync(CancellationToken ct)
+    public static string MaskSensitiveUrl(string rawUrl)
     {
-        while (!ct.IsCancellationRequested && _listener is not null)
+        if (string.IsNullOrWhiteSpace(rawUrl)) return string.Empty;
+        if (!Uri.TryCreate(rawUrl.Trim(), UriKind.Absolute, out var uri))
+        {
+            return rawUrl;
+        }
+
+        var path = uri.AbsolutePath;
+        bool endsWithManifest = path.EndsWith("/manifest.json", StringComparison.OrdinalIgnoreCase);
+        var segments = path.Split('/', StringSplitOptions.RemoveEmptyEntries);
+
+        // Mask long config/token segments common in Torrentio/AIOStreams/Debrid addon URLs
+        for (int i = 0; i < segments.Length; i++)
+        {
+            var seg = segments[i];
+            bool isManifest = seg.Equals("manifest.json", StringComparison.OrdinalIgnoreCase);
+            bool looksSensitive = !isManifest &&
+                (seg.Length >= 20 || seg.Contains('=') || seg.Contains('|') || seg.Contains('%'));
+            if (looksSensitive)
+            {
+                segments[i] = "***";
+            }
+        }
+
+        var safePath = segments.Length > 0 ? "/" + string.Join("/", segments) : (endsWithManifest ? "/manifest.json" : string.Empty);
+        var hostPort = uri.IsDefaultPort ? uri.Host : $"{uri.Host}:{uri.Port}";
+        var querySuffix = string.IsNullOrEmpty(uri.Query) ? string.Empty : "?***";
+        return $"{uri.Scheme}://{hostPort}{safePath}{querySuffix}";
+    }
+
+    private async Task AcceptLoopAsync(TcpListener listener, CancellationToken ct)
+    {
+        while (!ct.IsCancellationRequested)
         {
             TcpClient client;
             try
             {
-                client = await _listener.AcceptTcpClientAsync(ct).ConfigureAwait(false);
+                client = await listener.AcceptTcpClientAsync(ct).ConfigureAwait(false);
             }
             catch (OperationCanceledException)
             {
                 break;
             }
             catch (ObjectDisposedException)
+            {
+                break;
+            }
+            catch (SocketException)
             {
                 break;
             }
@@ -172,11 +307,26 @@ public sealed class LanControlServer : IDisposable
                 return;
             }
 
+            // 1. Anti-DNS-Rebinding: reject unknown Host headers
+            if (!IsAllowedHostHeader(req.Value.Headers))
+            {
+                await WriteJsonErrorAsync(stream, 403, "Host não autorizado", ct).ConfigureAwait(false);
+                return;
+            }
+
             var method = req.Value.Method.ToUpperInvariant();
             var targetParts = req.Value.Target.Split('?', 2);
             var path = targetParts[0];
             var queryStr = targetParts.Length > 1 ? targetParts[1] : string.Empty;
 
+            // 2. Anti-CSRF: reject cross-site fetches and mismatched Origin on state-changing requests
+            if (!IsSameOriginRequest(method, req.Value.Headers))
+            {
+                await WriteJsonErrorAsync(stream, 403, "Origem cross-site bloqueada", ct).ConfigureAwait(false);
+                return;
+            }
+
+            // Static HTML shells (contain zero secrets; prompt user for the 6-digit PIN displayed on TV)
             if (method == "GET" && path == "/")
             {
                 await WriteResponseAsync(stream, 200, "OK", "text/html; charset=utf-8", MobilePageHtml, ct).ConfigureAwait(false);
@@ -186,6 +336,30 @@ public sealed class LanControlServer : IDisposable
             if (method == "GET" && path == "/logs")
             {
                 await WriteResponseAsync(stream, 200, "OK", "text/html; charset=utf-8", LogsViewerHtml, ct).ConfigureAwait(false);
+                return;
+            }
+
+            // 3. Mandatory 6-digit PIN verification for ALL /api/* endpoints
+            if (path.StartsWith("/api/", StringComparison.OrdinalIgnoreCase))
+            {
+                var pinCheck = ValidatePinHeader(req.Value.Headers);
+                if (pinCheck == PinCheckResult.LockedOut)
+                {
+                    await WriteJsonErrorAsync(stream, 429, "Muitas tentativas incorretas. Aguarde 60s.", ct).ConfigureAwait(false);
+                    return;
+                }
+                if (pinCheck != PinCheckResult.Valid)
+                {
+                    await WriteJsonErrorAsync(stream, 401, "PIN inválido ou ausente", ct).ConfigureAwait(false);
+                    return;
+                }
+            }
+
+            if (method == "POST" && path == "/api/auth/verify")
+            {
+                var state = GetStateSnapshot();
+                var payload = JsonSerializer.Serialize(new { ok = true, expiresInSeconds = state.RemainingSeconds }, JsonOptions);
+                await WriteResponseAsync(stream, 200, "OK", "application/json; charset=utf-8", payload, ct).ConfigureAwait(false);
                 return;
             }
 
@@ -201,7 +375,7 @@ public sealed class LanControlServer : IDisposable
                         var k = Uri.UnescapeDataString(kv[0]);
                         var v = Uri.UnescapeDataString(kv[1]);
                         if (k.Equals("tag", StringComparison.OrdinalIgnoreCase) && !string.IsNullOrWhiteSpace(v)) tag = v;
-                        else if (k.Equals("limit", StringComparison.OrdinalIgnoreCase) && int.TryParse(v, out var n)) limit = n;
+                        else if (k.Equals("limit", StringComparison.OrdinalIgnoreCase) && int.TryParse(v, out var n)) limit = Math.Clamp(n, 1, 500);
                     }
                 }
                 var entries = NuvioDiagnosticsLog.GetSnapshot(limit, tag);
@@ -226,61 +400,13 @@ public sealed class LanControlServer : IDisposable
 
             if (method == "GET" && path == "/api/config")
             {
-                var cfg = _callbacks.GetConfig?.Invoke() ?? new LanConfigSnapshot();
-                var json = JsonSerializer.Serialize(cfg, JsonOptions);
+                var rawCfg = _callbacks.GetConfig?.Invoke() ?? new LanConfigSnapshot();
+                var redactedCfg = rawCfg with
+                {
+                    AddonUrls = rawCfg.AddonUrls.Select(MaskSensitiveUrl).ToList()
+                };
+                var json = JsonSerializer.Serialize(redactedCfg, JsonOptions);
                 await WriteResponseAsync(stream, 200, "OK", "application/json; charset=utf-8", json, ct).ConfigureAwait(false);
-                return;
-            }
-
-            if (method == "POST" && path == "/api/play")
-            {
-                var playReq = JsonSerializer.Deserialize<StreamPlaybackRequest>(req.Value.Body, JsonOptions);
-                if (playReq is null || string.IsNullOrWhiteSpace(playReq.Url))
-                {
-                    await WriteJsonErrorAsync(stream, 400, "URL obrigatória", ct).ConfigureAwait(false);
-                    return;
-                }
-
-                _onPlayRequested(playReq);
-                await WriteJsonOkAsync(stream, ct).ConfigureAwait(false);
-                return;
-            }
-
-            if (method == "POST" && path == "/api/command")
-            {
-                var cmdReq = JsonSerializer.Deserialize<LanCommandRequest>(req.Value.Body, JsonOptions);
-                if (cmdReq is null || string.IsNullOrWhiteSpace(cmdReq.Command))
-                {
-                    await WriteJsonErrorAsync(stream, 400, "Comando inválido", ct).ConfigureAwait(false);
-                    return;
-                }
-
-                _onCommandRequested(cmdReq);
-                await WriteJsonOkAsync(stream, ct).ConfigureAwait(false);
-                return;
-            }
-
-            if (method == "POST" && path == "/api/nuvio/server")
-            {
-                if (_callbacks.ConfigureServerAsync is null)
-                {
-                    await WriteJsonErrorAsync(stream, 501, "Não suportado", ct).ConfigureAwait(false);
-                    return;
-                }
-
-                var obj = JsonNode.Parse(req.Value.Body)?.AsObject();
-                var err = await _callbacks.ConfigureServerAsync(
-                    obj?["backendUrl"]?.GetValue<string>(),
-                    obj?["publishableKey"]?.GetValue<string>(),
-                    obj?["discoveryUrl"]?.GetValue<string>()).ConfigureAwait(false);
-
-                if (!string.IsNullOrWhiteSpace(err))
-                {
-                    await WriteJsonErrorAsync(stream, 400, err, ct).ConfigureAwait(false);
-                    return;
-                }
-
-                await WriteJsonOkAsync(stream, ct).ConfigureAwait(false);
                 return;
             }
 
@@ -304,28 +430,6 @@ public sealed class LanControlServer : IDisposable
                 return;
             }
 
-            if (method == "POST" && path == "/api/nuvio/login/email")
-            {
-                if (_callbacks.EmailLoginAsync is null)
-                {
-                    await WriteJsonErrorAsync(stream, 501, "Login por email não configurado", ct).ConfigureAwait(false);
-                    return;
-                }
-
-                var obj = JsonNode.Parse(req.Value.Body)?.AsObject();
-                var email = obj?["email"]?.GetValue<string>() ?? string.Empty;
-                var password = obj?["password"]?.GetValue<string>() ?? string.Empty;
-                var err = await _callbacks.EmailLoginAsync(email, password).ConfigureAwait(false);
-                if (!string.IsNullOrWhiteSpace(err))
-                {
-                    await WriteJsonErrorAsync(stream, 400, err, ct).ConfigureAwait(false);
-                    return;
-                }
-
-                await WriteJsonOkAsync(stream, ct).ConfigureAwait(false);
-                return;
-            }
-
             if (method == "POST" && path == "/api/nuvio/sync")
             {
                 if (_callbacks.SyncNowAsync is null)
@@ -341,16 +445,6 @@ public sealed class LanControlServer : IDisposable
                     return;
                 }
 
-                await WriteJsonOkAsync(stream, ct).ConfigureAwait(false);
-                return;
-            }
-
-            if (method == "POST" && path == "/api/nuvio/logout")
-            {
-                if (_callbacks.LogoutAsync is not null)
-                {
-                    await _callbacks.LogoutAsync().ConfigureAwait(false);
-                }
                 await WriteJsonOkAsync(stream, ct).ConfigureAwait(false);
                 return;
             }
@@ -391,24 +485,6 @@ public sealed class LanControlServer : IDisposable
                 return;
             }
 
-            if (method == "POST" && path == "/api/debrid")
-            {
-                if (_callbacks.SaveDebridKeysAsync is null)
-                {
-                    await WriteJsonErrorAsync(stream, 501, "Debrid não configurado", ct).ConfigureAwait(false);
-                    return;
-                }
-
-                var obj = JsonNode.Parse(req.Value.Body)?.AsObject();
-                await _callbacks.SaveDebridKeysAsync(
-                    obj?["torboxApiKey"]?.GetValue<string>(),
-                    obj?["premiumizeApiKey"]?.GetValue<string>(),
-                    obj?["realDebridApiKey"]?.GetValue<string>()).ConfigureAwait(false);
-
-                await WriteJsonOkAsync(stream, ct).ConfigureAwait(false);
-                return;
-            }
-
             if (method == "POST" && path == "/api/search")
             {
                 var obj = JsonNode.Parse(req.Value.Body)?.AsObject();
@@ -440,13 +516,152 @@ public sealed class LanControlServer : IDisposable
         }
     }
 
+    private enum PinCheckResult { Valid, Invalid, LockedOut }
+
+    private PinCheckResult ValidatePinHeader(Dictionary<string, string> headers)
+    {
+        lock (_gate)
+        {
+            if (!IsRunning || string.IsNullOrEmpty(AccessPin))
+            {
+                return PinCheckResult.Invalid;
+            }
+
+            var now = DateTimeOffset.UtcNow;
+            if (now < _lockoutUntilUtc)
+            {
+                return PinCheckResult.LockedOut;
+            }
+
+            if (!headers.TryGetValue("X-Nuvio-Pin", out var rawPin) || string.IsNullOrWhiteSpace(rawPin))
+            {
+                return PinCheckResult.Invalid;
+            }
+
+            var provided = rawPin.Trim().Replace(" ", string.Empty, StringComparison.Ordinal);
+            var providedBytes = Encoding.UTF8.GetBytes(provided);
+            var expectedBytes = Encoding.UTF8.GetBytes(AccessPin);
+
+            bool match = providedBytes.Length == expectedBytes.Length &&
+                         CryptographicOperations.FixedTimeEquals(providedBytes, expectedBytes);
+
+            if (match)
+            {
+                _failedPinAttempts = 0;
+                _lockoutUntilUtc = DateTimeOffset.MinValue;
+                return PinCheckResult.Valid;
+            }
+
+            _failedPinAttempts++;
+            if (_failedPinAttempts >= MaxFailedPinAttempts)
+            {
+                _lockoutUntilUtc = now.Add(PinLockoutDuration);
+                _failedPinAttempts = 0;
+                NuvioDiagnosticsLog.Write("LAN", "Bloqueio temporário de 60s por excesso de tentativas de PIN incorreto");
+                return PinCheckResult.LockedOut;
+            }
+
+            return PinCheckResult.Invalid;
+        }
+    }
+
+    private bool IsAllowedHostHeader(Dictionary<string, string> headers)
+    {
+        if (!headers.TryGetValue("Host", out var hostHeader) || string.IsNullOrWhiteSpace(hostHeader))
+        {
+            return false;
+        }
+
+        string host = hostHeader.Trim();
+        int port;
+        string lanIp;
+        lock (_gate)
+        {
+            port = Port;
+            lanIp = LanAddress;
+        }
+
+        bool MatchHost(string expectedHost)
+        {
+            if (host.Equals($"{expectedHost}:{port}", StringComparison.OrdinalIgnoreCase)) return true;
+            if (port == 80 && host.Equals(expectedHost, StringComparison.OrdinalIgnoreCase)) return true;
+            return false;
+        }
+
+        if (MatchHost("127.0.0.1") || MatchHost("localhost") || MatchHost("[::1]") || MatchHost(lanIp))
+        {
+            return true;
+        }
+
+        // Also allow any local IPv4 interface bound on this device (e.g. Wi-Fi + Ethernet simultaneously)
+        var colonIdx = host.LastIndexOf(':');
+        if (colonIdx > 0 && int.TryParse(host[(colonIdx + 1)..], out var reqPort) && reqPort == port)
+        {
+            var reqHost = host[..colonIdx];
+            if (IPAddress.TryParse(reqHost, out var ip) && IsPrivateLanAddress(ip))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static bool IsPrivateLanAddress(IPAddress ip)
+    {
+        if (IPAddress.IsLoopback(ip)) return true;
+        if (ip.AddressFamily != AddressFamily.InterNetwork) return false;
+        var b = ip.GetAddressBytes();
+        return b[0] == 10 ||
+               (b[0] == 172 && b[1] >= 16 && b[1] <= 31) ||
+               (b[0] == 192 && b[1] == 168);
+    }
+
+    private static bool IsSameOriginRequest(string method, Dictionary<string, string> headers)
+    {
+        if (headers.TryGetValue("Sec-Fetch-Site", out var fetchSite) &&
+            fetchSite.Equals("cross-site", StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
+        if (headers.TryGetValue("Origin", out var origin) && !string.IsNullOrWhiteSpace(origin))
+        {
+            if (!headers.TryGetValue("Host", out var host) || string.IsNullOrWhiteSpace(host))
+            {
+                return false;
+            }
+            if (!Uri.TryCreate(origin.Trim(), UriKind.Absolute, out var originUri))
+            {
+                return false;
+            }
+            var originHostPort = originUri.IsDefaultPort ? originUri.Host : $"{originUri.Host}:{originUri.Port}";
+            if (!originHostPort.Equals(host.Trim(), StringComparison.OrdinalIgnoreCase))
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
     private static Task WriteJsonOkAsync(Stream stream, CancellationToken ct) =>
         WriteResponseAsync(stream, 200, "OK", "application/json; charset=utf-8", """{"ok":true}""", ct);
 
     private static Task WriteJsonErrorAsync(Stream stream, int code, string error, CancellationToken ct)
     {
+        var reason = code switch
+        {
+            400 => "Bad Request",
+            401 => "Unauthorized",
+            403 => "Forbidden",
+            404 => "Not Found",
+            429 => "Too Many Requests",
+            501 => "Not Implemented",
+            _ => "Error"
+        };
         var payload = JsonSerializer.Serialize(new { ok = false, error }, JsonOptions);
-        return WriteResponseAsync(stream, code, code == 400 ? "Bad Request" : "Error", "application/json; charset=utf-8", payload, ct);
+        return WriteResponseAsync(stream, code, reason, "application/json; charset=utf-8", payload, ct);
     }
 
     private static async Task WriteResponseAsync(
@@ -462,6 +677,9 @@ public sealed class LanControlServer : IDisposable
             $"HTTP/1.1 {statusCode} {reason}\r\n" +
             $"Content-Type: {contentType}\r\n" +
             $"Content-Length: {bodyBytes.Length}\r\n" +
+            "X-Content-Type-Options: nosniff\r\n" +
+            "X-Frame-Options: DENY\r\n" +
+            "Referrer-Policy: no-referrer\r\n" +
             "Cache-Control: no-store\r\n" +
             "Connection: close\r\n\r\n");
         await stream.WriteAsync(headerBytes, ct).ConfigureAwait(false);
@@ -508,42 +726,47 @@ public sealed class LanControlServer : IDisposable
             return null;
         }
 
+        var headers = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         int contentLength = 0;
         for (int i = 1; i < lines.Length; i++)
         {
             int colon = lines[i].IndexOf(':');
-            if (colon > 0 && lines[i][..colon].Trim().Equals("Content-Length", StringComparison.OrdinalIgnoreCase))
+            if (colon <= 0) continue;
+            var key = lines[i][..colon].Trim();
+            var val = lines[i][(colon + 1)..].Trim();
+            headers[key] = val;
+            if (key.Equals("Content-Length", StringComparison.OrdinalIgnoreCase))
             {
-                int.TryParse(lines[i][(colon + 1)..].Trim(), out contentLength);
+                int.TryParse(val, out contentLength);
             }
         }
 
-        string body = string.Empty;
-        if (contentLength > 0 && contentLength <= 256 * 1024)
+        int bodyStart = headerEnd + 4;
+        if (contentLength <= 0)
         {
-            int bodyOffset = headerEnd + 4;
-            int alreadyRead = Math.Max(0, totalRead - bodyOffset);
-            var bodyBytes = new byte[contentLength];
-            int copied = Math.Min(alreadyRead, contentLength);
-            if (copied > 0)
-            {
-                Buffer.BlockCopy(buffer, bodyOffset, bodyBytes, 0, copied);
-            }
-
-            while (copied < contentLength)
-            {
-                int n = await stream.ReadAsync(bodyBytes.AsMemory(copied, contentLength - copied), ct).ConfigureAwait(false);
-                if (n <= 0)
-                {
-                    break;
-                }
-                copied += n;
-            }
-
-            body = Encoding.UTF8.GetString(bodyBytes, 0, copied);
+            return new ParsedLanRequest(parts[0], parts[1], string.Empty, headers);
         }
 
-        return new ParsedLanRequest(parts[0], parts[1], body);
+        contentLength = Math.Min(contentLength, MaxBodyBytes);
+        var bodyBytes = new byte[contentLength];
+        int alreadyHave = Math.Min(totalRead - bodyStart, contentLength);
+        if (alreadyHave > 0)
+        {
+            Buffer.BlockCopy(buffer, bodyStart, bodyBytes, 0, alreadyHave);
+        }
+
+        int offset = alreadyHave;
+        while (offset < contentLength)
+        {
+            int n = await stream.ReadAsync(bodyBytes.AsMemory(offset, contentLength - offset), ct).ConfigureAwait(false);
+            if (n <= 0)
+            {
+                break;
+            }
+            offset += n;
+        }
+
+        return new ParsedLanRequest(parts[0], parts[1], Encoding.UTF8.GetString(bodyBytes, 0, offset), headers);
     }
 
     private static int FindHeaderEnd(byte[] buf, int len)
@@ -560,358 +783,225 @@ public sealed class LanControlServer : IDisposable
 
     public void Dispose()
     {
-        if (Interlocked.Exchange(ref _disposed, 1) == 1)
+        if (Interlocked.Exchange(ref _disposed, 1) != 0)
         {
             return;
         }
 
-        _cts.Cancel();
-        try { _listener?.Stop(); } catch { /* ignore */ }
-        _cts.Dispose();
+        Stop();
     }
 
-    private readonly record struct ParsedLanRequest(string Method, string Target, string Body);
+    private readonly record struct ParsedLanRequest(
+        string Method,
+        string Target,
+        string Body,
+        Dictionary<string, string> Headers);
 
     private const string MobilePageHtml = """
-<!DOCTYPE html>
+<!doctype html>
 <html lang="pt-BR">
 <head>
   <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width,initial-scale=1" />
-  <title>Nuvio TV — Painel Tizen 9/10</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Nuvio TV — Acesso Temporário</title>
   <style>
-    :root { --bg:#0D0D0F; --card:#161618; --field:#242424; --accent:#38BDF8; --text:#FFF; --muted:#B3B3B3; --ok:#22C55E; --warn:#F59E0B; --err:#EF4444; }
-    * { box-sizing:border-box; font-family:-nuvio-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif; }
-    body { margin:0; padding:14px; background:var(--bg); color:var(--text); }
-    .wrap { max-width:720px; margin:0 auto; display:flex; flex-direction:column; gap:12px; }
-    .tabs { display:flex; gap:6px; flex-wrap:wrap; }
-    .tab { flex:1; min-width:110px; text-align:center; padding:10px 8px; border-radius:10px; background:#1A1A1E; border:1px solid #2E2E36; color:var(--muted); font-size:13px; font-weight:600; cursor:pointer; }
-    .tab.active { background:var(--accent); color:#05131E; border-color:var(--accent); }
-    .panel { display:none; flex-direction:column; gap:12px; }
-    .panel.active { display:flex; }
-    .card { background:var(--card); border:1px solid #2A2A30; border-radius:14px; padding:15px; }
-    h1 { margin:0 0 4px; font-size:19px; }
-    h2 { margin:0 0 10px; font-size:15px; color:var(--accent); }
-    p.sub { margin:0; color:var(--muted); font-size:13px; line-height:1.4; }
-    label { display:block; font-size:12px; color:var(--muted); margin:10px 0 4px; }
-    input, textarea { width:100%; background:var(--field); color:var(--text); border:1px solid #35353E; border-radius:10px; padding:10px 12px; font-size:14px; }
-    textarea { min-height:66px; font-family:monospace; }
-    .row { display:flex; gap:8px; flex-wrap:wrap; margin-top:10px; align-items:center; }
-    button { background:#2A2A32; color:#fff; border:1px solid #3C3C46; border-radius:10px; padding:10px 14px; font-size:13px; font-weight:600; cursor:pointer; }
-    button.primary { background:var(--accent); color:#05131E; border-color:var(--accent); }
-    button.danger { background:#3B1618; border-color:var(--err); color:#FCA5A5; }
-    .badge { display:inline-block; padding:3px 9px; border-radius:99px; font-size:12px; font-weight:600; background:#24242C; color:var(--muted); }
-    .badge.ok { background:#123522; color:#4ADE80; }
-    .badge.warn { background:#382609; color:#FBBF24; }
-    .tv-code { font-size:28px; font-weight:800; letter-spacing:4px; color:var(--accent); margin:8px 0; }
-    .addon-item { display:flex; justify-content:space-between; align-items:center; gap:8px; padding:8px 10px; background:#1F1F24; border-radius:10px; margin-top:6px; font-size:12px; word-break:break-all; }
-    pre { margin:0; background:#0A0A0C; padding:12px; border-radius:10px; font-size:12px; overflow:auto; color:#D4D4D8; }
-    a.btn-link { display:inline-block; background:var(--ok); color:#04210E; text-decoration:none; padding:10px 14px; border-radius:10px; font-weight:700; font-size:13px; }
+    :root { --bg:#121318; --card:#1c1d24; --border:#2e3140; --text:#f5f5f7; --muted:#9ea3b0; --accent:#ffffff; --ok:#30d158; --err:#ff453a; }
+    * { box-sizing:border-box; }
+    body { margin:0; font-family:-apple-system,BlinkMacSystemFont,Segoe UI,Roboto,sans-serif; background:var(--bg); color:var(--text); padding:18px; max-width:740px; margin-inline:auto; }
+    h1 { font-size:21px; margin:0 0 4px; }
+    .sub { color:var(--muted); font-size:13px; margin:0 0 16px; }
+    .card { background:var(--card); border:1px solid var(--border); border-radius:16px; padding:16px; margin-bottom:14px; }
+    .tabs { display:flex; gap:8px; margin-bottom:14px; flex-wrap:wrap; }
+    .tab { flex:1; min-width:110px; text-align:center; padding:10px 12px; border-radius:12px; background:var(--card); border:1px solid var(--border); color:var(--muted); font-weight:600; font-size:13px; cursor:pointer; }
+    .tab.active { background:#fff; color:#111; border-color:#fff; }
+    .panel { display:none; }
+    .panel.active { display:block; }
+    label { display:block; font-size:12px; color:var(--muted); margin:10px 0 4px; font-weight:600; }
+    input { width:100%; padding:11px 12px; border-radius:10px; border:1px solid var(--border); background:#111218; color:var(--text); font-size:14px; }
+    .pin-input { font-size:24px; letter-spacing:8px; text-align:center; font-weight:700; }
+    button { background:#fff; color:#111; border:0; border-radius:10px; padding:10px 15px; font-weight:700; cursor:pointer; font-size:13px; margin-top:10px; margin-right:6px; }
+    button.sec { background:#2a2d3a; color:#fff; }
+    button.danger { background:#3a1d20; color:#ff9f9a; }
+    .msg { font-size:13px; margin-top:8px; color:var(--muted); min-height:18px; }
+    .ok { color:var(--ok); }
+    .err { color:var(--err); }
+    .addon-item { display:flex; align-items:center; justify-content:space-between; gap:10px; padding:9px 10px; background:#14151c; border-radius:10px; margin-top:6px; font-size:12px; word-break:break-all; }
+    pre { background:#0d0e14; padding:12px; border-radius:10px; overflow:auto; font-size:12px; max-height:280px; color:#cbd5e1; }
+    .hidden { display:none !important; }
   </style>
 </head>
 <body>
-  <div class="wrap">
-    <div class="card">
-      <h1>Nuvio TV — Controle Tizen 9/10</h1>
-      <p class="sub" id="summaryBar">Carregando estado da TV...</p>
-    </div>
+  <h1>Nuvio TV — Painel Temporário</h1>
+  <p class="sub">Sessão protegida por PIN · expira automaticamente · <a href="/logs" style="color:#fff">Abrir Logs ao Vivo</a></p>
 
+  <div id="pinGate" class="card">
+    <h3 style="margin:0 0 6px">Digite o PIN exibido na TV</h3>
+    <p class="sub" style="margin-bottom:10px">Veja o código de 6 dígitos em Ajustes → Diagnóstico Técnico na TV.</p>
+    <input id="pinField" class="pin-input" type="tel" maxlength="6" inputmode="numeric" placeholder="000000" />
+    <button onclick="unlockPin()">Conectar</button>
+    <div id="pinMsg" class="msg"></div>
+  </div>
+
+  <div id="mainApp" class="hidden">
     <div class="tabs">
-      <div class="tab active" onclick="showTab('nuvio', this)">Conta Nuvio</div>
-      <div class="tab" onclick="showTab('addons', this)">Addons &amp; Debrid</div>
-      <div class="tab" onclick="showTab('search', this)">Buscar</div>
-      <div class="tab" onclick="showTab('player', this)">Player &amp; Logs</div>
+      <div class="tab active" onclick="showTab('addons', this)">Addons</div>
+      <div class="tab" onclick="showTab('search', this)">Busca TV</div>
+      <div class="tab" onclick="showTab('status', this)">Status &amp; Sync</div>
     </div>
 
-    <div id="tab-nuvio" class="panel active">
+    <div id="tab-addons" class="panel active">
       <div class="card">
-        <h2>Conectar Conta Nuvio (Sync automático de Addons &amp; Debrid)</h2>
-        <div id="accountStatus" class="sub">Verificando...</div>
-        <div id="tvLoginBox" style="display:none; margin-top:12px; padding:12px; background:#10141B; border:1px solid #264863; border-radius:12px;">
-          <div class="sub">Código para aprovar no navegador:</div>
-          <div class="tv-code" id="tvUserCode">----</div>
-          <a id="tvLoginLink" class="btn-link" href="#" target="_blank" rel="noopener">Abrir página de login Nuvio</a>
-          <div class="sub" id="tvLoginPollMsg" style="margin-top:8px;">Aguardando aprovação...</div>
-        </div>
-        <div class="row">
-          <button class="primary" onclick="startTvLogin()">🔑 Gerar Código Login TV</button>
-          <button onclick="syncNow()">🔄 Sincronizar Agora</button>
-          <button class="danger" onclick="logoutNuvio()">Sair</button>
-        </div>
+        <h3 style="margin:0 0 6px">Adicionar Addon Stremio</h3>
+        <label>URL do Manifest</label>
+        <input id="addonUrl" placeholder="https://v3-cinemeta.strem.io/manifest.json" />
+        <button onclick="addAddon()">Adicionar</button>
+        <div id="addonMsg" class="msg"></div>
       </div>
-
       <div class="card">
-        <h2>Ou entrar com Email e Senha</h2>
-        <label>Email</label>
-        <input id="loginEmail" type="email" placeholder="seu@email.com" />
-        <label>Senha</label>
-        <input id="loginPassword" type="password" placeholder="••••••••" />
-        <div class="row">
-          <button class="primary" onclick="loginWithEmail()">Entrar e Sincronizar</button>
-        </div>
-        <div id="emailLoginMsg" class="sub" style="margin-top:8px;"></div>
-      </div>
-
-      <div class="card">
-        <h2>Servidor Supabase / Self-Hosted (Opcional)</h2>
-        <p class="sub">Se usar servidor próprio Nuvio, informe o domínio de discovery (<code>/.well-known/nuvio</code>) ou URL + Key.</p>
-        <label>Domínio Self-Hosted (Discovery)</label>
-        <input id="discoveryUrl" placeholder="https://seu-nuvio.exemplo.com" />
-        <label>Ou URL Supabase Manual</label>
-        <input id="backendUrl" placeholder="https://xxxx.supabase.co" />
-        <label>Anon / Publishable Key</label>
-        <input id="publishableKey" placeholder="eyJ..." />
-        <div class="row">
-          <button onclick="saveServer()">Salvar Servidor</button>
-        </div>
-        <div id="serverMsg" class="sub" style="margin-top:8px;"></div>
-      </div>
-    </div>
-
-    <div id="tab-addons" class="panel">
-      <div class="card">
-        <h2>Addons Stremio Instalados</h2>
-        <label>Adicionar URL do Addon (manifest.json)</label>
-        <input id="addonUrlInput" placeholder="https://torrentio.strem.fun/.../manifest.json" />
-        <div class="row">
-          <button class="primary" onclick="addAddon()">+ Adicionar Addon</button>
-        </div>
-        <div id="addonMsg" class="sub" style="margin-top:8px;"></div>
-        <div id="addonList" style="margin-top:10px;"></div>
-      </div>
-
-      <div class="card">
-        <h2>Chaves Debrid Diretas (Opcional — além do Sync)</h2>
-        <p class="sub">Se seus addons retornarem <code>infoHash</code> / <code>clientResolve</code>, configure sua API key abaixo.</p>
-        <label>TorBox API Key <span id="tbBadge" class="badge">...</span></label>
-        <input id="torboxKey" type="password" placeholder="Deixe vazio para manter atual" />
-        <label>Premiumize API Key <span id="pmBadge" class="badge">...</span></label>
-        <input id="premiumizeKey" type="password" placeholder="Deixe vazio para manter atual" />
-        <label>Real-Debrid API Key <span id="rdBadge" class="badge">...</span></label>
-        <input id="realDebridKey" type="password" placeholder="Deixe vazio para manter atual" />
-        <div class="row">
-          <button class="primary" onclick="saveDebrid()">Salvar Chaves Debrid</button>
-        </div>
-        <div id="debridMsg" class="sub" style="margin-top:8px;"></div>
+        <h3 style="margin:0 0 6px">Addons instalados (URLs mascaradas)</h3>
+        <div id="addonList" class="sub">Carregando...</div>
       </div>
     </div>
 
     <div id="tab-search" class="panel">
       <div class="card">
-        <h2>Buscar Filmes &amp; Séries na TV</h2>
-        <label>Nome do filme ou série</label>
-        <input id="searchQuery" placeholder="Ex: Interstellar, Breaking Bad..." />
-        <div class="row">
-          <button class="primary" onclick="sendSearch()">🔍 Buscar na TV</button>
-        </div>
-        <div id="searchMsg" class="sub" style="margin-top:8px;"></div>
+        <h3 style="margin:0 0 6px">Buscar na TV pelo celular</h3>
+        <input id="searchQuery" placeholder="Digite o nome de um filme ou série..." />
+        <button onclick="sendSearch()">Buscar na TV</button>
+        <div id="searchMsg" class="msg"></div>
       </div>
     </div>
 
-    <div id="tab-player" class="panel">
+    <div id="tab-status" class="panel">
       <div class="card">
-        <h2>Testar URL Direta de Vídeo</h2>
-        <label>Título</label>
-        <input id="title" value="Teste Direto" />
-        <label>URL (MKV / MP4 / HLS .m3u8)</label>
-        <input id="url" placeholder="https://..." />
-        <label>Headers (1 por linha: Chave: Valor)</label>
-        <textarea id="headers" placeholder="User-Agent: NuvioTV/1.0"></textarea>
-        <label>URL Legenda .srt / .vtt (opcional)</label>
-        <input id="subtitleUrl" placeholder="https://.../legenda.srt" />
-        <div class="row">
-          <button class="primary" onclick="sendPlay()">▶ Reproduzir</button>
-          <button onclick="cmd('toggle_pause')">⏯ Play/Pause</button>
-          <button onclick="cmd('cycle_audio')">🔊 Áudio</button>
-          <button onclick="cmd('cycle_subtitle')">💬 Legenda</button>
-          <button onclick="cmd('cycle_aspect')">📐 Aspect</button>
-          <button onclick="cmd('toggle_blur')">🌫 Blur DALi</button>
-          <button class="danger" onclick="cmd('stop')">⏹ Parar</button>
-        </div>
-        <div id="playMsg" class="sub" style="margin-top:8px;"></div>
+        <h3 style="margin:0 0 6px">Conta &amp; Sincronização</h3>
+        <div id="accountSummary" class="sub">Carregando...</div>
+        <button class="sec" onclick="syncNow()">Sincronizar Conta Agora</button>
+        <button class="sec" onclick="window.location.href='/logs'">Ver Logs ao Vivo</button>
+        <button class="danger" onclick="lockPin()">Bloquear Sessão</button>
+        <div id="syncMsg" class="msg"></div>
       </div>
-
       <div class="card">
-        <h2>Telemetria ao Vivo</h2>
+        <h3 style="margin:0 0 6px">Telemetria</h3>
         <pre id="telemetry">Carregando...</pre>
       </div>
     </div>
   </div>
 
   <script>
-    function showTab(name, el) {
+    let pin = sessionStorage.getItem('nuvio_lan_pin') || '';
+    let pollTimer = null;
+
+    function showTab(id, el) {
       document.querySelectorAll('.tab').forEach(t => t.classList.remove('active'));
       document.querySelectorAll('.panel').forEach(p => p.classList.remove('active'));
       el.classList.add('active');
-      document.getElementById('tab-' + name).classList.add('active');
+      document.getElementById('tab-' + id).classList.add('active');
     }
 
-    async function postJson(url, body) {
-      const r = await fetch(url, { method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(body || {}) });
-      return await r.json();
+    function lockPin(reason) {
+      pin = '';
+      sessionStorage.removeItem('nuvio_lan_pin');
+      if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
+      document.getElementById('mainApp').classList.add('hidden');
+      document.getElementById('pinGate').classList.remove('hidden');
+      document.getElementById('pinMsg').textContent = reason || '';
     }
 
-    async function refreshConfig() {
-      try {
-        const r = await fetch('/api/config');
-        if (!r.ok) return;
-        const c = await r.json();
-        const srvOk = c.backendUrl && c.hasPublishableKey;
-        const authTxt = c.isAuthenticated ? `Conectado: ${c.email || 'Conta Nuvio'}` : 'Não logado';
-        document.getElementById('summaryBar').innerHTML =
-          `<span class="badge ${srvOk ? 'ok' : 'warn'}">${srvOk ? 'Supabase OK' : 'Sem Key Supabase'}</span> ` +
-          `<span class="badge ${c.isAuthenticated ? 'ok' : ''}">${authTxt}</span> ` +
-          `<span class="badge">${(c.addonUrls || []).length} addons</span>`;
+    async function apiFetch(url, opts = {}) {
+      const headers = Object.assign({ 'X-Nuvio-Pin': pin }, opts.headers || {});
+      const r = await fetch(url, Object.assign({}, opts, { headers }));
+      if (r.status === 401 || r.status === 403 || r.status === 429) {
+        const data = await r.json().catch(() => ({}));
+        lockPin(data.error || 'Sessão expirada ou PIN inválido.');
+        return null;
+      }
+      return r;
+    }
 
-        document.getElementById('accountStatus').textContent =
-          `Servidor: ${c.backendUrl || '(não configurado)'} | Conta: ${authTxt} | Perfil ativo: #${c.activeProfileId}`;
+    async function unlockPin() {
+      const candidate = document.getElementById('pinField').value.replace(/\D/g, '');
+      const msg = document.getElementById('pinMsg');
+      if (candidate.length !== 6) {
+        msg.className = 'msg err';
+        msg.textContent = 'Informe os 6 dígitos do PIN exibido na TV.';
+        return;
+      }
+      pin = candidate;
+      const r = await fetch('/api/auth/verify', { method: 'POST', headers: { 'X-Nuvio-Pin': pin } });
+      const data = await r.json().catch(() => ({}));
+      if (!r.ok || !data.ok) {
+        pin = '';
+        msg.className = 'msg err';
+        msg.textContent = data.error || 'PIN incorreto.';
+        return;
+      }
+      sessionStorage.setItem('nuvio_lan_pin', pin);
+      msg.textContent = '';
+      document.getElementById('pinGate').classList.add('hidden');
+      document.getElementById('mainApp').classList.remove('hidden');
+      await refreshAll();
+      pollTimer = setInterval(refreshAll, 3000);
+    }
 
-        const box = document.getElementById('tvLoginBox');
-        if (c.pendingTvLogin && !c.isAuthenticated) {
-          box.style.display = 'block';
-          document.getElementById('tvUserCode').textContent = c.pendingTvLogin.userCode;
-          const lnk = document.getElementById('tvLoginLink');
-          lnk.href = c.pendingTvLogin.verificationUriComplete;
-          lnk.textContent = 'Abrir ' + c.pendingTvLogin.verificationUriComplete;
-          document.getElementById('tvLoginPollMsg').textContent = c.tvLoginStatus || 'Aguardando aprovação...';
-        } else {
-          box.style.display = 'none';
-        }
-
+    async function refreshAll() {
+      const [cfgR, stR] = await Promise.all([apiFetch('/api/config'), apiFetch('/api/status')]);
+      if (cfgR && cfgR.ok) {
+        const cfg = await cfgR.json();
+        document.getElementById('accountSummary').textContent =
+          cfg.isAuthenticated ? `Conectado: ${cfg.email || 'Conta Nuvio'} · Perfil #${cfg.activeProfileId}` : 'Não conectado (use Código TV no app)';
         const list = document.getElementById('addonList');
-        list.innerHTML = '';
-        (c.addonUrls || []).forEach(u => {
-          const d = document.createElement('div');
-          d.className = 'addon-item';
-          const title = (c.addonNames && c.addonNames[u]) ? `<b>${c.addonNames[u]}</b> — ${u}` : u;
-          d.innerHTML = `<span>${title}</span>`;
-          const btn = document.createElement('button');
-          btn.className = 'danger';
-          btn.textContent = 'Remover';
-          btn.onclick = () => removeAddon(u);
-          d.appendChild(btn);
-          list.appendChild(d);
-        });
-
-        setBadge('tbBadge', c.hasTorboxKey);
-        setBadge('pmBadge', c.hasPremiumizeKey);
-        setBadge('rdBadge', c.hasRealDebridKey);
-      } catch (e) {}
-    }
-
-    function setBadge(id, on) {
-      const el = document.getElementById(id);
-      el.textContent = on ? 'Configurado ✓' : 'Vazio';
-      el.className = 'badge ' + (on ? 'ok' : '');
-    }
-
-    async function startTvLogin() {
-      const res = await postJson('/api/nuvio/login/start', {});
-      await refreshConfig();
-      if (!res.ok) alert(res.error || 'Erro ao iniciar login');
-    }
-
-    async function loginWithEmail() {
-      const msg = document.getElementById('emailLoginMsg');
-      msg.textContent = 'Autenticando e sincronizando...';
-      const res = await postJson('/api/nuvio/login/email', {
-        email: document.getElementById('loginEmail').value,
-        password: document.getElementById('loginPassword').value
-      });
-      msg.textContent = res.ok ? 'Conectado e sincronizado!' : ('Erro: ' + res.error);
-      refreshConfig();
-    }
-
-    async function syncNow() {
-      const res = await postJson('/api/nuvio/sync', {});
-      alert(res.ok ? 'Sincronizado com sucesso!' : ('Erro: ' + res.error));
-      refreshConfig();
-    }
-
-    async function logoutNuvio() {
-      await postJson('/api/nuvio/logout', {});
-      refreshConfig();
-    }
-
-    async function saveServer() {
-      const msg = document.getElementById('serverMsg');
-      msg.textContent = 'Salvando...';
-      const res = await postJson('/api/nuvio/server', {
-        discoveryUrl: document.getElementById('discoveryUrl').value,
-        backendUrl: document.getElementById('backendUrl').value,
-        publishableKey: document.getElementById('publishableKey').value
-      });
-      msg.textContent = res.ok ? 'Servidor salvo!' : ('Erro: ' + res.error);
-      refreshConfig();
+        const urls = cfg.addonUrls || [];
+        list.innerHTML = urls.length === 0
+          ? '<span class="sub">Nenhum addon instalado.</span>'
+          : urls.map(u => `<div class="addon-item"><span>${escapeHtml(u)}</span></div>`).join('');
+      }
+      if (stR && stR.ok) {
+        document.getElementById('telemetry').textContent = JSON.stringify(await stR.json(), null, 2);
+      }
     }
 
     async function addAddon() {
+      const url = document.getElementById('addonUrl').value.trim();
       const msg = document.getElementById('addonMsg');
-      msg.textContent = 'Validando manifest.json...';
-      const res = await postJson('/api/addons/add', { url: document.getElementById('addonUrlInput').value });
-      msg.textContent = res.ok ? 'Addon adicionado!' : ('Erro: ' + res.error);
-      if (res.ok) document.getElementById('addonUrlInput').value = '';
-      refreshConfig();
-    }
-
-    async function removeAddon(url) {
-      await postJson('/api/addons/remove', { url });
-      refreshConfig();
-    }
-
-    async function saveDebrid() {
-      const msg = document.getElementById('debridMsg');
-      const body = {};
-      const tb = document.getElementById('torboxKey').value.trim();
-      const pm = document.getElementById('premiumizeKey').value.trim();
-      const rd = document.getElementById('realDebridKey').value.trim();
-      if (tb) body.torboxApiKey = tb;
-      if (pm) body.premiumizeApiKey = pm;
-      if (rd) body.realDebridApiKey = rd;
-      await postJson('/api/debrid', body);
-      msg.textContent = 'Chaves salvas na TV!';
-      refreshConfig();
+      if (!url) return;
+      const r = await apiFetch('/api/addons/add', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ url }) });
+      if (!r) return;
+      const d = await r.json().catch(() => ({}));
+      msg.className = d.ok ? 'msg ok' : 'msg err';
+      msg.textContent = d.ok ? 'Addon adicionado!' : (d.error || 'Erro ao adicionar');
+      if (d.ok) { document.getElementById('addonUrl').value = ''; refreshAll(); }
     }
 
     async function sendSearch() {
-      const q = document.getElementById('searchQuery').value.trim();
-      const res = await postJson('/api/search', { query: q });
-      document.getElementById('searchMsg').textContent = res.ok ? `Buscando "${q}" na TV!` : ('Erro: ' + res.error);
+      const query = document.getElementById('searchQuery').value.trim();
+      const msg = document.getElementById('searchMsg');
+      if (!query) return;
+      const r = await apiFetch('/api/search', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ query }) });
+      if (!r) return;
+      const d = await r.json().catch(() => ({}));
+      msg.className = d.ok ? 'msg ok' : 'msg err';
+      msg.textContent = d.ok ? 'Busca enviada para a TV!' : (d.error || 'Erro');
     }
 
-    async function sendPlay() {
-      const rawHeaders = document.getElementById('headers').value;
-      const headers = {};
-      rawHeaders.split('\n').forEach(l => {
-        const i = l.indexOf(':');
-        if (i > 0) headers[l.slice(0, i).trim()] = l.slice(i + 1).trim();
-      });
-      const res = await postJson('/api/play', {
-        url: document.getElementById('url').value.trim(),
-        title: document.getElementById('title').value.trim() || 'Stream de Teste',
-        useProxy: true,
-        headers,
-        subtitleUrl: document.getElementById('subtitleUrl').value.trim() || null
-      });
-      document.getElementById('playMsg').textContent = res.ok ? 'Enviado!' : ('Erro: ' + res.error);
+    async function syncNow() {
+      const msg = document.getElementById('syncMsg');
+      const r = await apiFetch('/api/nuvio/sync', { method: 'POST' });
+      if (!r) return;
+      const d = await r.json().catch(() => ({}));
+      msg.className = d.ok ? 'msg ok' : 'msg err';
+      msg.textContent = d.ok ? 'Sincronizado!' : (d.error || 'Erro');
+      refreshAll();
     }
 
-    async function cmd(name) {
-      await postJson('/api/command', { command: name });
+    function escapeHtml(s) {
+      return String(s || '').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
     }
 
-    async function pollTelemetry() {
-      try {
-        const r = await fetch('/api/status');
-        if (r.ok) {
-          document.getElementById('telemetry').textContent = JSON.stringify(await r.json(), null, 2);
-        }
-      } catch (e) {}
+    if (pin.length === 6) {
+      document.getElementById('pinField').value = pin;
+      unlockPin();
     }
-
-    refreshConfig();
-    pollTelemetry();
-    setInterval(() => { refreshConfig(); pollTelemetry(); }, 2000);
   </script>
 </body>
 </html>
@@ -932,29 +1022,76 @@ public sealed class LanControlServer : IDisposable
     button.active { background:#fff; color:#111; border-color:#fff; font-weight:600; }
     button.danger { border-color:#7f1d1d; color:#fca5a5; }
     #meta { margin-left:auto; font-size:12px; color:#9ca3af; }
+    #pinGate { max-width:380px; margin:64px auto; background:#161922; border:1px solid #262b38; border-radius:14px; padding:20px; font-family:system-ui,sans-serif; }
+    #pinField { width:100%; box-sizing:border-box; padding:12px; font-size:24px; letter-spacing:8px; text-align:center; background:#0f1117; color:#fff; border:1px solid #32394c; border-radius:10px; margin:10px 0; }
     #logBox { padding:12px 16px; font-size:12.5px; line-height:1.5; white-space:pre-wrap; word-break:break-word; }
     .row { padding:2px 0; border-bottom:1px solid #171b24; }
     .ts { color:#6b7280; margin-right:8px; }
     .tag { display:inline-block; min-width:58px; font-weight:700; margin-right:8px; }
-    .t-IMG { color:#38bdf8; } .t-PLAYER { color:#34d399; } .t-HOME { color:#a78bfa; } .t-SYNC { color:#fbbf24; } .t-KEY { color:#f472b6; }
+    .t-IMG { color:#38bdf8; } .t-PLAYER { color:#34d399; } .t-HOME { color:#a78bfa; } .t-SYNC { color:#fbbf24; } .t-KEY { color:#f472b6; } .t-LAN { color:#fb7185; }
+    .hidden { display:none !important; }
   </style>
 </head>
 <body>
-  <header>
-    <h1>Nuvio TV Logs</h1>
-    <button class="active" onclick="setTag('', this)">ALL</button>
-    <button onclick="setTag('IMG', this)">IMG</button>
-    <button onclick="setTag('PLAYER', this)">PLAYER</button>
-    <button onclick="setTag('HOME', this)">HOME</button>
-    <button onclick="setTag('SYNC', this)">SYNC</button>
-    <button id="pauseBtn" onclick="togglePause()">Pausar</button>
-    <button class="danger" onclick="clearLogs()">Limpar</button>
-    <span id="meta">Conectando...</span>
-  </header>
-  <div id="logBox"></div>
+  <div id="pinGate">
+    <h2 style="margin:0 0 6px; font-size:18px;">Nuvio TV — Logs Protegidos</h2>
+    <div style="font-size:13px; color:#9ca3af;">Informe o PIN de 6 dígitos exibido em Ajustes → Diagnóstico na TV:</div>
+    <input id="pinField" type="tel" maxlength="6" inputmode="numeric" placeholder="000000" />
+    <button class="active" style="width:100%; padding:10px;" onclick="unlockLogs()">Desbloquear Logs</button>
+    <div id="pinErr" style="color:#fca5a5; font-size:12px; margin-top:8px;"></div>
+  </div>
+
+  <div id="logsShell" class="hidden">
+    <header>
+      <h1>Nuvio TV Logs</h1>
+      <button class="active" onclick="setTag('', this)">ALL</button>
+      <button onclick="setTag('IMG', this)">IMG</button>
+      <button onclick="setTag('PLAYER', this)">PLAYER</button>
+      <button onclick="setTag('HOME', this)">HOME</button>
+      <button onclick="setTag('SYNC', this)">SYNC</button>
+      <button id="pauseBtn" onclick="togglePause()">Pausar</button>
+      <button class="danger" onclick="clearLogs()">Limpar</button>
+      <span id="meta">Conectando...</span>
+    </header>
+    <div id="logBox"></div>
+  </div>
+
   <script>
+    let pin = sessionStorage.getItem('nuvio_lan_pin') || '';
     let activeTag = '';
     let paused = false;
+    let timer = null;
+
+    function lockLogs(err) {
+      pin = '';
+      sessionStorage.removeItem('nuvio_lan_pin');
+      if (timer) { clearInterval(timer); timer = null; }
+      document.getElementById('logsShell').classList.add('hidden');
+      document.getElementById('pinGate').classList.remove('hidden');
+      document.getElementById('pinErr').textContent = err || '';
+    }
+
+    async function unlockLogs() {
+      const candidate = document.getElementById('pinField').value.replace(/\D/g, '');
+      if (candidate.length !== 6) {
+        document.getElementById('pinErr').textContent = 'Digite os 6 dígitos do PIN.';
+        return;
+      }
+      pin = candidate;
+      const r = await fetch('/api/auth/verify', { method: 'POST', headers: { 'X-Nuvio-Pin': pin } });
+      const d = await r.json().catch(() => ({}));
+      if (!r.ok || !d.ok) {
+        pin = '';
+        document.getElementById('pinErr').textContent = d.error || 'PIN incorreto.';
+        return;
+      }
+      sessionStorage.setItem('nuvio_lan_pin', pin);
+      document.getElementById('pinGate').classList.add('hidden');
+      document.getElementById('logsShell').classList.remove('hidden');
+      fetchLogs();
+      timer = setInterval(fetchLogs, 2000);
+    }
+
     function setTag(t, btn) {
       activeTag = t;
       document.querySelectorAll('header button').forEach(b => b.classList.remove('active'));
@@ -966,14 +1103,16 @@ public sealed class LanControlServer : IDisposable
       document.getElementById('pauseBtn').textContent = paused ? 'Retomar' : 'Pausar';
     }
     async function clearLogs() {
-      await fetch('/api/logs/clear', { method: 'POST' });
+      const r = await fetch('/api/logs/clear', { method: 'POST', headers: { 'X-Nuvio-Pin': pin } });
+      if (r.status === 401 || r.status === 403 || r.status === 429) { lockLogs('Sessão expirada.'); return; }
       fetchLogs();
     }
     async function fetchLogs() {
-      if (paused) return;
+      if (paused || !pin) return;
       try {
         const q = activeTag ? `?tag=${encodeURIComponent(activeTag)}&limit=300` : '?limit=300';
-        const r = await fetch('/api/logs' + q);
+        const r = await fetch('/api/logs' + q, { headers: { 'X-Nuvio-Pin': pin } });
+        if (r.status === 401 || r.status === 403 || r.status === 429) { lockLogs('Sessão expirada ou PIN alterado.'); return; }
         if (!r.ok) return;
         const data = await r.json();
         const box = document.getElementById('logBox');
@@ -984,14 +1123,17 @@ public sealed class LanControlServer : IDisposable
         document.getElementById('meta').textContent = `${data.count || 0} eventos · auto 2s`;
         if (atBottom) window.scrollTo(0, document.body.scrollHeight);
       } catch (e) {
-        document.getElementById('meta').textContent = 'Desconectado';
+        document.getElementById('meta').textContent = 'Desconectado (servidor desligado na TV)';
       }
     }
     function escapeHtml(s) {
       return String(s || '').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
     }
-    fetchLogs();
-    setInterval(fetchLogs, 2000);
+
+    if (pin.length === 6) {
+      document.getElementById('pinField').value = pin;
+      unlockLogs();
+    }
   </script>
 </body>
 </html>

@@ -1,6 +1,7 @@
 using Nuvio.Tizen.Core.Localization;
 using Nuvio.Tizen.Core.Models;
 using Nuvio.Tizen.Core.Proxy;
+using Nuvio.Tizen.Core.Server;
 using Nuvio.Tizen.Poc.Theme;
 using Nuvio.Tizen.Poc.UI.Player;
 using Tizen.NUI;
@@ -10,8 +11,9 @@ namespace Nuvio.Tizen.Poc.UI;
 
 /// <summary>
 /// Full-bleed 1920x1080 Nuvio TV Settings-styled Diagnostic tools screen matching SettingsView:
-/// - Matte slate-lavender vertical gradient (#54566B -> #404254)
-/// - Shadowless bold white-on-focus pills & clean frosted info cards
+/// - Matte slate-lavender vertical gradient
+/// - On-demand, PIN-protected LAN Remote &amp; Live Logs toggle (OFF by default for security)
+/// - Shadowless bold white-on-focus pills &amp; clean frosted info cards
 /// </summary>
 public sealed class DiagnosticsView : View
 {
@@ -19,17 +21,22 @@ public sealed class DiagnosticsView : View
     public const string SampleHlsUrl = "https://test-streams.mux.dev/x36xhzz/x36xhzz.m3u8";
 
     private readonly NuvioFocusableCard _backButton;
+    private readonly TextLabel _lanInfoLabel;
     private readonly TextLabel _statusBanner;
     private readonly TextLabel _remoteDiagLabel;
     private readonly TextLabel _playerDiagLabel;
+    private readonly NuvioFocusableCard _lanToggleCard;
+    private readonly TextLabel _lanToggleTitle;
+    private readonly TextLabel _lanToggleSub;
     private readonly NuvioFocusableCard _firstAction;
     private readonly LocalStreamProxy _proxy;
 
     public event Action? BackRequested;
+    public event Action? ToggleLanServerRequested;
 
     public DiagnosticsView(
         LocalStreamProxy proxy,
-        string lanUrl,
+        LanServerStateSnapshot initialLanState,
         string tizenVersion,
         Action<StreamPlaybackRequest> onPlaySample,
         Action onReplaySplash)
@@ -58,18 +65,18 @@ public sealed class DiagnosticsView : View
         NuvioUiComponents.ApplyFontWeight(titleLbl, "bold");
         Add(titleLbl);
 
-        var lanLbl = new TextLabel
+        _lanInfoLabel = new TextLabel
         {
             Position = new Position(86, 118),
             Size = new Size(1748, 34),
-            Text = $"Painel LAN: {lanUrl}   ·   LocalStreamProxy: {proxy.BaseUrl}",
+            Text = string.Empty,
             FontFamily = NuvioThemeTokens.PrimaryFontFamily,
             PixelSize = 21f,
             TextColor = Color.White,
             Ellipsis = true
         };
-        NuvioUiComponents.ApplyFontWeight(lanLbl, "bold");
-        Add(lanLbl);
+        NuvioUiComponents.ApplyFontWeight(_lanInfoLabel, "bold");
+        Add(_lanInfoLabel);
 
         _statusBanner = new TextLabel
         {
@@ -91,15 +98,23 @@ public sealed class DiagnosticsView : View
             Layout = new LinearLayout
             {
                 LinearOrientation = LinearLayout.Orientation.Horizontal,
-                CellPadding = new Size2D(20, 0),
+                CellPadding = new Size2D(18, 0),
                 VerticalAlignment = VerticalAlignment.Center
             }
         };
         Add(actionsRow);
 
-        _firstAction = CreateActionCard("Sample MP4 Direto", "Big Buck Bunny 1080p (HW)", () =>
+        (_lanToggleCard, _lanToggleTitle, _lanToggleSub) = CreateDynamicActionCard(
+            440f,
+            L.T("diagnostics.lan_enable"),
+            L.T("diagnostics.lan_enable_sub"),
+            () => ToggleLanServerRequested?.Invoke());
+
+        _firstAction = _lanToggleCard;
+
+        var mp4Card = CreateActionCard(416f, "Sample MP4 Direto", "Big Buck Bunny 1080p (HW)", () =>
             onPlaySample(new StreamPlaybackRequest { Title = "Big Buck Bunny 1080p", Url = SampleMp4Url, UseProxy = false }));
-        var hlsCard = CreateActionCard("HLS via LocalProxy", "127.0.0.1 + ArrayPool", () =>
+        var hlsCard = CreateActionCard(416f, "HLS via LocalProxy", "127.0.0.1 + ArrayPool", () =>
             onPlaySample(new StreamPlaybackRequest
             {
                 Title = "Sample HLS via Proxy",
@@ -107,20 +122,30 @@ public sealed class DiagnosticsView : View
                 UseProxy = true,
                 Headers = new Dictionary<string, string> { ["X-Nuvio-Test"] = "Tizen9" }
             }));
-        var lottieCard = CreateActionCard("Replay Splash Lottie", "Testar res/splash.json", onReplaySplash);
+        var lottieCard = CreateActionCard(416f, "Replay Splash Lottie", "Testar res/splash.json", onReplaySplash);
 
-        actionsRow.Add(_firstAction);
+        actionsRow.Add(_lanToggleCard);
+        actionsRow.Add(mp4Card);
         actionsRow.Add(hlsCard);
         actionsRow.Add(lottieCard);
 
-        _backButton.DownFocusableView = _firstAction;
-        _firstAction.UpFocusableView = _backButton;
-        _firstAction.RightFocusableView = hlsCard;
-        _firstAction.DownFocusableView = _firstAction;
-        hlsCard.LeftFocusableView = _firstAction;
+        _backButton.DownFocusableView = _lanToggleCard;
+
+        _lanToggleCard.LeftFocusableView = _lanToggleCard;
+        _lanToggleCard.UpFocusableView = _backButton;
+        _lanToggleCard.RightFocusableView = mp4Card;
+        _lanToggleCard.DownFocusableView = _lanToggleCard;
+
+        mp4Card.LeftFocusableView = _lanToggleCard;
+        mp4Card.UpFocusableView = _backButton;
+        mp4Card.RightFocusableView = hlsCard;
+        mp4Card.DownFocusableView = mp4Card;
+
+        hlsCard.LeftFocusableView = mp4Card;
         hlsCard.UpFocusableView = _backButton;
         hlsCard.RightFocusableView = lottieCard;
         hlsCard.DownFocusableView = hlsCard;
+
         lottieCard.LeftFocusableView = hlsCard;
         lottieCard.UpFocusableView = _backButton;
         lottieCard.RightFocusableView = lottieCard;
@@ -195,6 +220,8 @@ public sealed class DiagnosticsView : View
         };
         NuvioUiComponents.ApplyFontWeight(_playerDiagLabel, "bold");
         playerBox.Add(_playerDiagLabel);
+
+        UpdateLanState(initialLanState);
     }
 
     public View GetPrimaryFocusView() => _firstAction;
@@ -202,6 +229,25 @@ public sealed class DiagnosticsView : View
     public void BindTopExitView(View? topNav) => _backButton.UpFocusableView = topNav ?? _backButton;
 
     public void SetStatus(string msg) => _statusBanner.Text = msg;
+
+    public void UpdateLanState(LanServerStateSnapshot state)
+    {
+        if (state.IsRunning)
+        {
+            int mins = Math.Max(1, (int)Math.Ceiling(state.RemainingSeconds / 60.0));
+            _lanInfoLabel.Text = L.F("diagnostics.lan_active_banner", state.BaseUrl, state.FormattedPin, mins);
+            _lanInfoLabel.TextColor = NuvioThemeTokens.Success;
+            _lanToggleTitle.Text = L.T("diagnostics.lan_disable");
+            _lanToggleSub.Text = L.F("diagnostics.lan_disable_sub", state.FormattedPin);
+        }
+        else
+        {
+            _lanInfoLabel.Text = L.F("diagnostics.lan_off_banner", _proxy.BaseUrl);
+            _lanInfoLabel.TextColor = Color.White;
+            _lanToggleTitle.Text = L.T("diagnostics.lan_enable");
+            _lanToggleSub.Text = L.T("diagnostics.lan_enable_sub");
+        }
+    }
 
     public void UpdateKeys(IEnumerable<RemoteKeyRecord> keys)
     {
@@ -253,55 +299,58 @@ public sealed class DiagnosticsView : View
         return btn;
     }
 
-    private static NuvioFocusableCard CreateActionCard(string title, string sub, Action onActivated)
+    private static (NuvioFocusableCard Card, TextLabel TitleLbl, TextLabel SubLbl) CreateDynamicActionCard(
+        float width, string title, string sub, Action onActivated)
     {
         var card = new NuvioFocusableCard(
-            width: 440f, height: 96f,
+            width: width, height: 96f,
             normalBackground: NuvioUiComponents.SettingsPillNormalBg,
             focusedBackground: Color.White,
             focusRingColor: Color.Transparent,
             cornerRadius: 24f,
-            focusedScale: 1.04f,
+            focusedScale: 1.035f,
             borderless: true,
             enableDepthShadow: false);
 
-        var titleLbl = new TextLabel
+        var tLbl = new TextLabel
         {
-            Position = new Position(24, 16),
-            Size = new Size(392, 34),
+            Position = new Position(24, 18),
+            Size = new Size(width - 48f, 32),
             Text = title,
             FontFamily = NuvioThemeTokens.PrimaryFontFamily,
-            PixelSize = 23f,
+            PixelSize = 22f,
             TextColor = Color.White,
             Ellipsis = true
         };
-        NuvioUiComponents.ApplyFontWeight(titleLbl, "bold");
-        card.Add(titleLbl);
-
-        var subLbl = new TextLabel
+        NuvioUiComponents.ApplyFontWeight(tLbl, "bold");
+        var sLbl = new TextLabel
         {
-            Position = new Position(24, 52),
-            Size = new Size(392, 28),
+            Position = new Position(24, 54),
+            Size = new Size(width - 48f, 26),
             Text = sub,
             FontFamily = NuvioThemeTokens.PrimaryFontFamily,
-            PixelSize = 18f,
-            TextColor = new Color(1f, 1f, 1f, 0.76f),
+            PixelSize = 16.5f,
+            TextColor = new Color(1f, 1f, 1f, 0.74f),
             Ellipsis = true
         };
-        NuvioUiComponents.ApplyFontWeight(subLbl, "bold");
-        card.Add(subLbl);
+        NuvioUiComponents.ApplyFontWeight(sLbl, "bold");
 
+        card.Add(tLbl);
+        card.Add(sLbl);
         card.FocusGained += (_, _) =>
         {
-            titleLbl.TextColor = NuvioThemeTokens.FromHex("#1C1C1E");
-            subLbl.TextColor = NuvioThemeTokens.FromHex("#48484A");
+            tLbl.TextColor = NuvioThemeTokens.FromHex("#1C1C1E");
+            sLbl.TextColor = NuvioThemeTokens.FromHex("#48484A");
         };
         card.FocusLost += (_, _) =>
         {
-            titleLbl.TextColor = Color.White;
-            subLbl.TextColor = new Color(1f, 1f, 1f, 0.76f);
+            tLbl.TextColor = Color.White;
+            sLbl.TextColor = new Color(1f, 1f, 1f, 0.74f);
         };
         card.Activated += (_, _) => onActivated();
-        return card;
+        return (card, tLbl, sLbl);
     }
+
+    private static NuvioFocusableCard CreateActionCard(float width, string title, string sub, Action onActivated) =>
+        CreateDynamicActionCard(width, title, sub, onActivated).Card;
 }

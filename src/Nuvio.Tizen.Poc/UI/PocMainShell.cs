@@ -6,6 +6,7 @@ using Nuvio.Tizen.Core.Diagnostics;
 using Nuvio.Tizen.Core.Metadata;
 using Nuvio.Tizen.Core.Models;
 using Nuvio.Tizen.Core.Proxy;
+using Nuvio.Tizen.Core.Server;
 using Nuvio.Tizen.Core.Storage;
 using Nuvio.Tizen.Poc.Player;
 using Nuvio.Tizen.Poc.Theme;
@@ -59,7 +60,7 @@ public sealed partial class PocMainShell : IDisposable
     private readonly TraktClient _trakt;
     private readonly SimklClient _simkl;
     private readonly ParentalGuideClient _parentalGuide = new();
-    private readonly string _lanUrl;
+    private readonly LanControlServer _lanServer;
     private readonly string _tizenVersion;
     private readonly bool _isEmulator;
 
@@ -223,7 +224,7 @@ public sealed partial class PocMainShell : IDisposable
         TmdbMetadataClient tmdb,
         YouTubeInnerTubeClient youtube,
         PosterImageCache imageCache,
-        string lanUrl,
+        LanControlServer lanServer,
         string tizenVersion,
         bool isEmulator = false)
     {
@@ -237,7 +238,7 @@ public sealed partial class PocMainShell : IDisposable
         _tmdb = tmdb;
         _youtube = youtube;
         _imageCache = imageCache;
-        _lanUrl = lanUrl;
+        _lanServer = lanServer;
         _tizenVersion = tizenVersion;
         _isEmulator = isEmulator;
 
@@ -384,7 +385,8 @@ public sealed partial class PocMainShell : IDisposable
         _dashboardContainer.Add(_nuvioTopPillContainer);
         _homeView.BindTopPillTarget(_nuvioTopPill);
 
-        _searchView = new SearchView(_imageCache, _lanUrl);
+        var initialLanState = _lanServer.GetStateSnapshot();
+        _searchView = new SearchView(_imageCache, initialLanState);
         _searchView.BindTopExitView(_nuvioTopPill);
         _searchView.SearchRequested += q => _ = ExecuteSearchAsync(q);
         _searchView.ItemActivated += item => _ = OpenDetailAsync(item);
@@ -409,7 +411,7 @@ public sealed partial class PocMainShell : IDisposable
         _libraryView.ItemLongPressed += item => OpenPosterOptionsForCatalogItem(item, null);
         _libraryView.OpenSidebarRequested += OpenNuvioSidebar;
 
-        _addonsManagerView = new AddonsManagerView(_lanUrl);
+        _addonsManagerView = new AddonsManagerView(initialLanState);
         _addonsManagerView.BindTopExitView(_nuvioTopPill);
         _addonsManagerView.SyncAddonsRequested += () => _ = SyncNowAsync();
         _addonsManagerView.QuickAddAddonRequested += url => _ = AddAddonAsync(url);
@@ -450,8 +452,10 @@ public sealed partial class PocMainShell : IDisposable
             FocusManager.Instance.SetCurrentFocusView(_settingsView.GetPrimaryFocusView() ?? _nuvioTopPill);
         };
 
-        _diagView = new DiagnosticsView(_proxy, _lanUrl, _tizenVersion, StartStream, ReplaySplash);
+        _diagView = new DiagnosticsView(_proxy, initialLanState, _tizenVersion, StartStream, ReplaySplash);
         _diagView.BackRequested += () => ShowSection(ActiveScreen.Settings, moveFocusToContent: true, preserveScrollPosition: true);
+        _diagView.ToggleLanServerRequested += ToggleLanControlServer;
+        _lanServer.StateChanged += OnLanServerStateChanged;
 
         _seeAllView = new CatalogSeeAllView(_imageCache);
         _seeAllView.BackRequested += NavigateBackFromSeeAll;
@@ -916,9 +920,34 @@ public sealed partial class PocMainShell : IDisposable
         return (addedW, addedL, addedP);
     }
 
+    private void ToggleLanControlServer()
+    {
+        if (_lanServer.IsRunning)
+        {
+            _lanServer.Stop();
+        }
+        else
+        {
+            _lanServer.Start();
+        }
+    }
+
+    private void OnLanServerStateChanged(LanServerStateSnapshot state)
+    {
+        UiThreadDispatcher.Post(() =>
+        {
+            _diagView.UpdateLanState(state);
+            _addonsManagerView.UpdateLanState(state);
+            _searchView.UpdateLanState(state);
+            _accountView.UpdateState(_store.Current, state, _pendingTvLogin, _tvLoginStatus);
+            BindSettingsViewState(preservePosition: _activeScreen == ActiveScreen.Settings);
+        });
+    }
+
     public void Dispose()
     {
         if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
+        _lanServer.StateChanged -= OnLanServerStateChanged;
         try { _ambientIdleTimer.Stop(); _ambientIdleTimer.Dispose(); } catch { }
         CancelTvLoginPolling();
         _catalogCts?.Cancel();

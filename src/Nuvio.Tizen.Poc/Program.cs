@@ -88,33 +88,24 @@ internal sealed class Program : NUIApplication
         var callbacks = new LanControlCallbacks
         {
             GetConfig = () => _shell?.GetLanConfigSnapshot() ?? new LanConfigSnapshot(),
-            ConfigureServerAsync = (url, key, tvUrl) =>
-                _shell is not null ? _shell.ConfigureServerAsync(url, key, tvUrl) : Task.FromResult<string?>(null),
             StartTvLoginAsync = () =>
                 _shell is not null ? _shell.StartTvLoginAsync() : Task.FromResult<DeviceLoginSession?>(null),
-            EmailLoginAsync = (email, pwd) =>
-                _shell is not null ? _shell.EmailLoginAsync(email, pwd) : Task.FromResult<string?>(null),
             SyncNowAsync = () =>
                 _shell is not null ? _shell.SyncNowAsync() : Task.FromResult<string?>(null),
-            LogoutAsync = () =>
-                _shell is not null ? _shell.LogoutAsync() : Task.CompletedTask,
             AddAddonAsync = url =>
                 _shell is not null ? _shell.AddAddonAsync(url) : Task.FromResult<string?>(null),
             RemoveAddonAsync = url =>
                 _shell is not null ? _shell.RemoveAddonAsync(url) : Task.CompletedTask,
-            SaveDebridKeysAsync = (tb, pm, rd) =>
-                _shell is not null ? _shell.SaveDebridKeysAsync(tb, pm, rd) : Task.CompletedTask,
             SearchRequested = query =>
                 UiThreadDispatcher.Post(() => _shell?.TriggerRemoteSearch(query))
         };
 
+        // Segurança: desligado por padrão na inicialização (zero portas abertas na LAN).
+        // O usuário ativa sob demanda em Ajustes -> Diagnóstico Técnico com PIN de 6 dígitos e auto-expiração.
         _lanServer = new LanControlServer(
             statusProvider: BuildStatusSnapshot,
-            onPlayRequested: req => UiThreadDispatcher.Post(() => _shell?.StartStream(req)),
-            onCommandRequested: cmd => UiThreadDispatcher.Post(() => _shell?.HandleLanCommand(cmd)),
             port: 8787,
             callbacks: callbacks);
-        _lanServer.Start();
 
         _shell = new PocMainShell(
             window,
@@ -127,7 +118,7 @@ internal sealed class Program : NUIApplication
             _tmdb,
             _youtube,
             _imageCache,
-            _lanServer.BaseUrl,
+            _lanServer,
             _tizenVersion,
             IsRunningOnEmulator());
         _shell.ExitAppRequested += () =>
@@ -147,6 +138,7 @@ internal sealed class Program : NUIApplication
 
     protected override void OnPause()
     {
+        _lanServer?.Stop();
         _playerController?.OnAppPaused();
         _store?.Flush();
         base.OnPause();

@@ -46,7 +46,8 @@ public sealed partial class PocMainShell
             _simkl.IsConfigured,
             !string.IsNullOrWhiteSpace(NuvioBuildConfig.AnimeSkipClientId),
             availableCatalogs,
-            keepFocusIndex: preservePosition ?? (_activeScreen == ActiveScreen.Settings));
+            keepFocusIndex: preservePosition ?? (_activeScreen == ActiveScreen.Settings),
+            lanServerState: _lanServer.GetStateSnapshot());
     }
 
     private void CancelTrackingAuthFlow()

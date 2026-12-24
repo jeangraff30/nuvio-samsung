@@ -63,7 +63,8 @@
   "person.series": "Series",
 
   "search.placeholder": "Películas, series, reparto y más",
-  "search.lan_hint": "Búsqueda rápida desde el móvil:\n{0}",
+  "search.lan_hint_active": "Búsqueda rápida desde el móvil:\n{0} · PIN {1}",
+  "search.lan_hint_off": "Consejo: activa el acceso remoto temporal en Ajustes → Diagnóstico para escribir desde el móvil.",
   "search.explore": "Explorar",
   "search.loading_recs": "Cargando recomendaciones...",
   "search.searching": "Buscando \"{0}\"...",
@@ -87,7 +88,8 @@
   "library.empty_title": "No hay títulos guardados en este filtro",
   "library.empty_subtitle": "Tu biblioteca está vacía. Mantén OK en cualquier póster o pulsa '+ Biblioteca' en los detalles.",
 
-  "addons.subtitle": "Añade manifests desde el móvil en {0} o reordena la prioridad abajo",
+  "addons.subtitle_active": "Panel temporal: {0} (PIN {1}) · o reordena la prioridad abajo",
+  "addons.subtitle_off": "Gestiona y reordena la prioridad abajo (o activa el panel temporal en Ajustes → Diagnóstico)",
   "addons.loading": "Cargando addons...",
   "addons.count_summary": "{0} addons instalados · el orden define la prioridad en Inicio y fuentes",
 
@@ -246,8 +248,14 @@
   "tracking.requesting_code": "Solicitando código a {0}...",
   "tracking.waiting_approval": "Esperando aprobación en el móvil o navegador...",
 
-  "diagnostics.title": "Diagnóstico Técnico — Tizen {0} (.tpk DALi)",
-  "diagnostics.subtitle": "Usa las pruebas abajo para validar decodificación Hardware AVPlay, Proxy 127.0.0.1, Lottie y Mando a Distancia.",
+  "diagnostics.title": "Diagnóstico Técnico — Tizen {0}",
+  "diagnostics.subtitle": "El acceso remoto y los logs están desactivados por defecto y solo se abren con un PIN de 6 dígitos (expira en 10 min).",
+  "diagnostics.lan_off_banner": "Acceso Remoto y Logs: Desactivado   ·   LocalStreamProxy: {0}",
+  "diagnostics.lan_active_banner": "Activo: {0} (Logs: /logs)   ·   PIN: {1}   ·   Se apaga en ~{2} min",
+  "diagnostics.lan_enable": "Activar Acceso Remoto / Logs",
+  "diagnostics.lan_enable_sub": "Genera PIN de 6 dígitos · expira en 10 min",
+  "diagnostics.lan_disable": "Desactivar Acceso Remoto",
+  "diagnostics.lan_disable_sub": "PIN actual {0} · cierra puerto LAN ahora",
   "diagnostics.remote_title": "Samsung Smart Remote (Últimas Teclas)",
   "diagnostics.waiting_keys": "Esperando teclas...",
   "diagnostics.telemetry_title": "Telemetría Reproductor y Proxy 127.0.0.1",

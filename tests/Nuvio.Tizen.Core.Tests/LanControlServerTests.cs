@@ -1,6 +1,6 @@
 using System.Net;
+using System.Net.Sockets;
 using System.Text;
-using System.Text.Json;
 using Nuvio.Tizen.Core.Models;
 using Nuvio.Tizen.Core.Server;
 using Xunit;
@@ -10,65 +10,116 @@ namespace Nuvio.Tizen.Core.Tests;
 public sealed class LanControlServerTests
 {
     [Fact]
-    public async Task Serves_Html_Status_Play_And_Command_Endpoints()
+    public void Starts_Disabled_By_Default_And_Generates_New_Pin_On_Start_Then_Clears_On_Stop()
     {
-        StreamPlaybackRequest? capturedPlay = null;
-        LanCommandRequest? capturedCmd = null;
-
         using var server = new LanControlServer(
-            statusProvider: () => new LanStatusResponse
-            {
-                TizenPlatformVersion = "9.0",
-                BlurEnabled = true,
-                Player = new PlayerTelemetrySnapshot { State = "Playing", VideoCodec = "HEVC" }
-            },
-            onPlayRequested: req => capturedPlay = req,
-            onCommandRequested: cmd => capturedCmd = cmd,
+            statusProvider: () => new LanStatusResponse { TizenPlatformVersion = "9.0" },
+            port: 0);
+
+        Assert.False(server.IsRunning);
+        Assert.Equal(string.Empty, server.AccessPin);
+        Assert.Equal(string.Empty, server.BaseUrl);
+
+        server.Start();
+        Assert.True(server.IsRunning);
+        Assert.Equal(6, server.AccessPin.Length);
+        Assert.All(server.AccessPin, c => Assert.True(char.IsDigit(c)));
+        Assert.NotNull(server.ExpiresAtUtc);
+
+        server.Stop();
+        Assert.False(server.IsRunning);
+        Assert.Equal(string.Empty, server.AccessPin);
+        Assert.Equal(string.Empty, server.BaseUrl);
+        Assert.Null(server.ExpiresAtUtc);
+    }
+
+    [Fact]
+    public async Task Rejects_Unauthenticated_Api_Requests_And_Locks_Out_After_BruteForce()
+    {
+        using var server = new LanControlServer(
+            statusProvider: () => new LanStatusResponse { TizenPlatformVersion = "9.0" },
             port: 0);
         server.Start();
 
         var localBase = $"http://127.0.0.1:{server.Port}";
         using var client = new HttpClient();
 
-        // GET /
+        // HTML shell loads without leaking secrets (shows PIN lock gate)
         var html = await client.GetStringAsync($"{localBase}/");
         Assert.Contains("Nuvio TV", html);
-        Assert.Contains("/api/play", html);
+        Assert.DoesNotContain(server.AccessPin, html);
 
-        // GET /api/status
-        var statusJson = await client.GetStringAsync($"{localBase}/api/status");
-        Assert.Contains("\"tizenPlatformVersion\":\"9.0\"", statusJson);
-        Assert.Contains("\"videoCodec\":\"HEVC\"", statusJson);
+        // Missing PIN -> 401
+        var noPinResp = await client.GetAsync($"{localBase}/api/status");
+        Assert.Equal(HttpStatusCode.Unauthorized, noPinResp.StatusCode);
 
-        // POST /api/play
-        var playJson = JsonSerializer.Serialize(new StreamPlaybackRequest
+        // 4 wrong PIN attempts -> 401, 5th -> 429 Too Many Requests
+        var wrongPin = server.AccessPin == "000000" ? "999999" : "000000";
+        for (int attempt = 1; attempt <= 4; attempt++)
         {
-            Title = "RealDebrid 4K",
-            Url = "https://cdn.example/movie.mkv",
-            UseProxy = true,
-            Headers = new Dictionary<string, string> { ["User-Agent"] = "CustomUA" }
-        });
-        var playResp = await client.PostAsync(
-            $"{localBase}/api/play",
-            new StringContent(playJson, Encoding.UTF8, "application/json"));
-        Assert.Equal(HttpStatusCode.OK, playResp.StatusCode);
-        Assert.NotNull(capturedPlay);
-        Assert.Equal("RealDebrid 4K", capturedPlay!.Title);
-        Assert.Equal("CustomUA", capturedPlay.Headers?["User-Agent"]);
+            using var req = new HttpRequestMessage(HttpMethod.Get, $"{localBase}/api/status");
+            req.Headers.Add("X-Nuvio-Pin", wrongPin);
+            var resp = await client.SendAsync(req);
+            Assert.Equal(HttpStatusCode.Unauthorized, resp.StatusCode);
+        }
 
-        // POST /api/command
-        var cmdResp = await client.PostAsync(
-            $"{localBase}/api/command",
-            new StringContent("""{"command":"toggle_blur"}""", Encoding.UTF8, "application/json"));
-        Assert.Equal(HttpStatusCode.OK, cmdResp.StatusCode);
-        Assert.Equal("toggle_blur", capturedCmd?.Command);
+        using var lockReq = new HttpRequestMessage(HttpMethod.Get, $"{localBase}/api/status");
+        lockReq.Headers.Add("X-Nuvio-Pin", wrongPin);
+        var lockResp = await client.SendAsync(lockReq);
+        Assert.Equal((HttpStatusCode)429, lockResp.StatusCode);
+
+        // Even valid PIN is blocked during lockout window
+        using var duringLockReq = new HttpRequestMessage(HttpMethod.Get, $"{localBase}/api/status");
+        duringLockReq.Headers.Add("X-Nuvio-Pin", server.AccessPin);
+        var duringLockResp = await client.SendAsync(duringLockReq);
+        Assert.Equal((HttpStatusCode)429, duringLockResp.StatusCode);
     }
 
     [Fact]
-    public async Task Serves_Config_Login_Addons_Debrid_And_Search_Without_Leaking_Secrets()
+    public async Task Blocks_DnsRebinding_And_CrossSite_Csrf_Requests()
+    {
+        using var server = new LanControlServer(
+            statusProvider: () => new LanStatusResponse { TizenPlatformVersion = "9.0" },
+            port: 0);
+        server.Start();
+
+        // 1. Spoofed Host header (DNS rebinding) via raw TCP -> 403 Forbidden
+        using (var tcp = new TcpClient("127.0.0.1", server.Port))
+        await using (var ns = tcp.GetStream())
+        {
+            var raw = Encoding.ASCII.GetBytes($"GET /api/status HTTP/1.1\r\nHost: evil.attacker.example:{server.Port}\r\nX-Nuvio-Pin: {server.AccessPin}\r\nConnection: close\r\n\r\n");
+            await ns.WriteAsync(raw);
+            await ns.FlushAsync();
+            using var reader = new StreamReader(ns, Encoding.ASCII);
+            var statusLine = await reader.ReadLineAsync();
+            Assert.NotNull(statusLine);
+            Assert.Contains("403", statusLine);
+        }
+
+        // 2. Cross-origin POST with valid PIN -> 403 Forbidden
+        var localBase = $"http://127.0.0.1:{server.Port}";
+        using var client = new HttpClient();
+        using var csrfReq = new HttpRequestMessage(HttpMethod.Post, $"{localBase}/api/search")
+        {
+            Content = new StringContent("""{"query":"Matrix"}""", Encoding.UTF8, "application/json")
+        };
+        csrfReq.Headers.Add("X-Nuvio-Pin", server.AccessPin);
+        csrfReq.Headers.Add("Origin", "https://malicious.example");
+        var csrfResp = await client.SendAsync(csrfReq);
+        Assert.Equal(HttpStatusCode.Forbidden, csrfResp.StatusCode);
+
+        // 3. Sec-Fetch-Site: cross-site -> 403 Forbidden
+        using var fetchSiteReq = new HttpRequestMessage(HttpMethod.Get, $"{localBase}/api/status");
+        fetchSiteReq.Headers.Add("X-Nuvio-Pin", server.AccessPin);
+        fetchSiteReq.Headers.Add("Sec-Fetch-Site", "cross-site");
+        var fetchSiteResp = await client.SendAsync(fetchSiteReq);
+        Assert.Equal(HttpStatusCode.Forbidden, fetchSiteResp.StatusCode);
+    }
+
+    [Fact]
+    public async Task Serves_Safe_Endpoints_With_Valid_Pin_Masks_Addon_Secrets_And_Removes_Dangerous_Endpoints()
     {
         string? addedAddon = null;
-        (string? tb, string? pm, string? rd) savedDebrid = default;
         string? searchedQuery = null;
 
         var callbacks = new LanControlCallbacks
@@ -79,70 +130,80 @@ public sealed class LanControlServerTests
                 HasPublishableKey = true,
                 IsAuthenticated = true,
                 Email = "user@nuvio.tv",
-                AddonUrls = new List<string> { "https://v3-cinemeta.strem.io" },
+                AddonUrls = new List<string>
+                {
+                    "https://torrentio.strem.fun/realdebrid=SUPER_SECRET_TOKEN_123456789/manifest.json",
+                    "https://v3-cinemeta.strem.io/manifest.json"
+                },
                 HasTorboxKey = true
             },
-            StartTvLoginAsync = () => Task.FromResult<DeviceLoginSession?>(new DeviceLoginSession
-            {
-                DeviceCode = "secret-dev-code",
-                UserCode = "NUVI-42",
-                VerificationUriComplete = "https://nuvio.tv/link?code=NUVI-42"
-            }),
             AddAddonAsync = url =>
             {
                 addedAddon = url;
                 return Task.FromResult<string?>(null);
             },
-            SaveDebridKeysAsync = (tb, pm, rd) =>
-            {
-                savedDebrid = (tb, pm, rd);
-                return Task.CompletedTask;
-            },
             SearchRequested = q => searchedQuery = q
         };
 
         using var server = new LanControlServer(
-            statusProvider: () => new LanStatusResponse { TizenPlatformVersion = "9.0" },
-            onPlayRequested: _ => { },
-            onCommandRequested: _ => { },
+            statusProvider: () => new LanStatusResponse
+            {
+                TizenPlatformVersion = "9.0",
+                Player = new PlayerTelemetrySnapshot { State = "Playing", VideoCodec = "HEVC" }
+            },
             port: 0,
             callbacks: callbacks);
         server.Start();
 
         var localBase = $"http://127.0.0.1:{server.Port}";
         using var client = new HttpClient();
+        client.DefaultRequestHeaders.Add("X-Nuvio-Pin", server.AccessPin);
 
+        // Verify PIN endpoint
+        var verifyResp = await client.PostAsync($"{localBase}/api/auth/verify", new StringContent("{}", Encoding.UTF8, "application/json"));
+        Assert.Equal(HttpStatusCode.OK, verifyResp.StatusCode);
+
+        // GET /api/status
+        var statusJson = await client.GetStringAsync($"{localBase}/api/status");
+        Assert.Contains("\"tizenPlatformVersion\":\"9.0\"", statusJson);
+        Assert.Contains("\"videoCodec\":\"HEVC\"", statusJson);
+
+        // GET /api/config masks embedded addon tokens
         var cfgJson = await client.GetStringAsync($"{localBase}/api/config");
         Assert.Contains("\"hasPublishableKey\":true", cfgJson);
-        Assert.Contains("\"hasTorboxKey\":true", cfgJson);
-        Assert.Contains("\"email\":\"user@nuvio.tv\"", cfgJson);
-        Assert.DoesNotContain("\"publishableKey\":", cfgJson, StringComparison.OrdinalIgnoreCase);
-        Assert.DoesNotContain("\"torboxApiKey\":", cfgJson, StringComparison.OrdinalIgnoreCase);
-        Assert.DoesNotContain("\"realDebridApiKey\":", cfgJson, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("https://torrentio.strem.fun/***/manifest.json", cfgJson);
+        Assert.DoesNotContain("SUPER_SECRET_TOKEN", cfgJson);
 
-        var startResp = await client.PostAsync(
-            $"{localBase}/api/nuvio/login/start",
-            new StringContent("{}", Encoding.UTF8, "application/json"));
-        Assert.Equal(HttpStatusCode.OK, startResp.StatusCode);
-        var startBody = await startResp.Content.ReadAsStringAsync();
-        Assert.Contains("NUVI-42", startBody);
-
-        var addResp = await client.PostAsync(
-            $"{localBase}/api/addons/add",
-            new StringContent("""{"url":"https://torrentio.strem.fun/manifest.json"}""", Encoding.UTF8, "application/json"));
+        // POST /api/addons/add & /api/search
+        var addResp = await client.PostAsync($"{localBase}/api/addons/add", new StringContent("""{"url":"https://v3-cinemeta.strem.io/manifest.json"}""", Encoding.UTF8, "application/json"));
         Assert.Equal(HttpStatusCode.OK, addResp.StatusCode);
-        Assert.Equal("https://torrentio.strem.fun/manifest.json", addedAddon);
+        Assert.Equal("https://v3-cinemeta.strem.io/manifest.json", addedAddon);
 
-        var debridResp = await client.PostAsync(
-            $"{localBase}/api/debrid",
-            new StringContent("""{"torboxApiKey":"tb-1","premiumizeApiKey":"pm-2","realDebridApiKey":"rd-3"}""", Encoding.UTF8, "application/json"));
-        Assert.Equal(HttpStatusCode.OK, debridResp.StatusCode);
-        Assert.Equal(("tb-1", "pm-2", "rd-3"), savedDebrid);
-
-        var searchResp = await client.PostAsync(
-            $"{localBase}/api/search",
-            new StringContent("""{"query":"Matrix"}""", Encoding.UTF8, "application/json"));
+        var searchResp = await client.PostAsync($"{localBase}/api/search", new StringContent("""{"query":"Matrix"}""", Encoding.UTF8, "application/json"));
         Assert.Equal(HttpStatusCode.OK, searchResp.StatusCode);
         Assert.Equal("Matrix", searchedQuery);
+
+        // Removed dangerous endpoints MUST return 404 NotFound even with valid PIN
+        foreach (var removedPath in new[] { "/api/play", "/api/command", "/api/debrid", "/api/nuvio/logout", "/api/nuvio/server", "/api/nuvio/login/email" })
+        {
+            var resp = await client.PostAsync($"{localBase}{removedPath}", new StringContent("{}", Encoding.UTF8, "application/json"));
+            Assert.Equal(HttpStatusCode.NotFound, resp.StatusCode);
+        }
+    }
+
+    [Fact]
+    public async Task Auto_Expires_Session_After_Timeout()
+    {
+        using var server = new LanControlServer(
+            statusProvider: () => new LanStatusResponse { TizenPlatformVersion = "9.0" },
+            port: 0,
+            sessionTimeout: TimeSpan.FromMilliseconds(220));
+
+        server.Start();
+        Assert.True(server.IsRunning);
+
+        await Task.Delay(500);
+        Assert.False(server.IsRunning);
+        Assert.Equal(string.Empty, server.AccessPin);
     }
 }

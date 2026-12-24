@@ -1,5 +1,6 @@
 using Nuvio.Tizen.Core.Localization;
 using Nuvio.Tizen.Core.Models;
+using Nuvio.Tizen.Core.Server;
 using Nuvio.Tizen.Poc.Theme;
 using Nuvio.Tizen.Poc.UI.Player;
 using Tizen.NUI;
@@ -18,6 +19,7 @@ public sealed class AddonsManagerView : View
     private readonly NuvioFocusableCard _syncBtn;
     private readonly NuvioFocusableCard _addCinemetaBtn;
     private readonly NuvioFocusableCard _addOpenSubsBtn;
+    private readonly TextLabel _subHeader;
     private readonly TextLabel _statusLabel;
     private readonly NuvioVerticalList _list;
     private readonly List<(NuvioFocusableCard UpBtn, NuvioFocusableCard DownBtn, NuvioFocusableCard RemoveBtn)> _rowActionButtons = new();
@@ -28,25 +30,26 @@ public sealed class AddonsManagerView : View
     public event Action<string, int>? MoveAddonRequested;
     public event Action<string>? RemoveAddonRequested;
 
-    public AddonsManagerView(string lanUrl)
+    public AddonsManagerView(LanServerStateSnapshot initialLanState)
     {
         Size = new Size(NuvioThemeTokens.ViewportWidth, NuvioThemeTokens.ViewportHeight);
         Position = new Position(0, 0);
         NuvioUiComponents.ApplyAppPageBackground(this);
         ClippingMode = ClippingModeType.ClipToBoundingBox;
 
-        var subHeader = new TextLabel
+        _subHeader = new TextLabel
         {
             Position = new Position(104, 108),
             Size = new Size(1712, 32),
-            Text = L.F("addons.subtitle", lanUrl),
+            Text = string.Empty,
             FontFamily = NuvioThemeTokens.PrimaryFontFamily,
             PixelSize = 20f,
             TextColor = new Color(1f, 1f, 1f, 0.78f),
             Ellipsis = true
         };
-        NuvioUiComponents.ApplyFontWeight(subHeader, "bold");
-        Add(subHeader);
+        NuvioUiComponents.ApplyFontWeight(_subHeader, "bold");
+        Add(_subHeader);
+        UpdateLanState(initialLanState);
 
         var actionsRow = new View
         {
@@ -91,6 +94,13 @@ public sealed class AddonsManagerView : View
             Position = new Position(0, 274)
         };
         Add(_list);
+    }
+
+    public void UpdateLanState(LanServerStateSnapshot state)
+    {
+        _subHeader.Text = state.IsRunning
+            ? L.F("addons.subtitle_active", state.BaseUrl, state.FormattedPin)
+            : L.T("addons.subtitle_off");
     }
 
     public View GetPrimaryFocusView() =>

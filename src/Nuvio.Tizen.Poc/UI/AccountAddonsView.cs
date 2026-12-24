@@ -1,5 +1,6 @@
 using Nuvio.Tizen.Core.Localization;
 using Nuvio.Tizen.Core.Models;
+using Nuvio.Tizen.Core.Server;
 using Nuvio.Tizen.Poc.Theme;
 using Nuvio.Tizen.Poc.UI.Player;
 using Tizen.NUI;
@@ -180,7 +181,7 @@ public sealed class AccountAddonsView : View
         _loginButton.UpFocusableView = topNav;
     }
 
-    public void UpdateState(AppPersistedState state, string lanUrl, DeviceLoginSession? pendingLogin, string? loginStatus)
+    public void UpdateState(AppPersistedState state, LanServerStateSnapshot lanState, DeviceLoginSession? pendingLogin, string? loginStatus)
     {
         var activeProfile = state.Profiles.FirstOrDefault(p => p.Id == state.ActiveProfileId);
         var profileLabel = activeProfile?.Name ?? $"Perfil #{state.ActiveProfileId}";
@@ -205,7 +206,9 @@ public sealed class AccountAddonsView : View
             _codeDisplayLabel.Text = state.AuthSession?.IsAuthenticated == true ? "CONTA CONECTADA" : "NUVIO ACCOUNT";
             _codeUrlLabel.Text = !string.IsNullOrWhiteSpace(loginStatus)
                 ? loginStatus
-                : $"Painel LAN: {lanUrl}";
+                : (lanState.IsRunning
+                    ? $"Painel LAN: {lanState.BaseUrl} · PIN {lanState.FormattedPin}"
+                    : "Acesso remoto desativado (ative em Ajustes → Diagnóstico se precisar)");
         }
 
         // Update Profiles Row (shadowless bold tvOS pills)

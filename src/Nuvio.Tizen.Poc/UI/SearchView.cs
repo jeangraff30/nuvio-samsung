@@ -1,5 +1,6 @@
 using Nuvio.Tizen.Core.Localization;
 using Nuvio.Tizen.Core.Models;
+using Nuvio.Tizen.Core.Server;
 using Nuvio.Tizen.Poc.Theme;
 using Nuvio.Tizen.Poc.UI.Player;
 using Tizen.NUI;
@@ -53,6 +54,7 @@ public sealed class SearchView : View
     private readonly NuvioFocusableCard _spaceBtn;
     private readonly NuvioFocusableCard _backspaceBtn;
     private readonly NuvioFocusableCard _clearBtn;
+    private readonly TextLabel _lanHintLabel;
     private readonly TextLabel _sectionHeader;
     private readonly TextLabel _emptyStateLabel;
     private readonly NuvioVerticalList _gridList;
@@ -71,7 +73,7 @@ public sealed class SearchView : View
     public event Action<CatalogItem>? ItemActivated;
     public event Action<CatalogItem>? ItemLongPressed;
 
-    public SearchView(PosterImageCache imageCache, string lanUrl)
+    public SearchView(PosterImageCache imageCache, LanServerStateSnapshot initialLanState)
     {
         _imageCache = imageCache;
         Size = new Size(NuvioThemeTokens.ViewportWidth, NuvioThemeTokens.ViewportHeight);
@@ -160,17 +162,19 @@ public sealed class SearchView : View
         _clearBtn.Activated += (_, _) => ClearSearch();
         Add(_clearBtn);
 
-        // Subtle LAN hint below keyboard
-        Add(new TextLabel
+        // Subtle LAN hint below keyboard (shows PIN only when temporary LAN server is active)
+        _lanHintLabel = new TextLabel
         {
             Position = new Position(78, TopOffset + 620f),
             Size = new Size(420, 48),
-            Text = L.F("search.lan_hint", lanUrl),
+            Text = string.Empty,
             FontFamily = NuvioThemeTokens.PrimaryFontFamily,
             PixelSize = 15f,
             TextColor = new Color(1f, 1f, 1f, 0.36f),
             MultiLine = true
-        });
+        };
+        Add(_lanHintLabel);
+        UpdateLanState(initialLanState);
 
         // 5. Right Column: Thin Divider + "Explore" / Results Header + Multi-Row Poster Grid
         Add(new View
@@ -213,6 +217,13 @@ public sealed class SearchView : View
 
         UpdateModePillStyles();
         RebuildKeyboardKeys();
+    }
+
+    public void UpdateLanState(LanServerStateSnapshot state)
+    {
+        _lanHintLabel.Text = state.IsRunning
+            ? L.F("search.lan_hint_active", state.BaseUrl, state.FormattedPin)
+            : L.T("search.lan_hint_off");
     }
 
     public View GetPrimaryFocusView() =>

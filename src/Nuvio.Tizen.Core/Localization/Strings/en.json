@@ -63,7 +63,8 @@
   "person.series": "Series",
 
   "search.placeholder": "Movies, shows, cast and more",
-  "search.lan_hint": "Quick search from phone:\n{0}",
+  "search.lan_hint_active": "Quick search from phone:\n{0} · PIN {1}",
+  "search.lan_hint_off": "Tip: enable temporary remote access in Settings → Diagnostics to type from your phone.",
   "search.explore": "Explore",
   "search.loading_recs": "Loading recommendations...",
   "search.searching": "Searching \"{0}\"...",
@@ -87,7 +88,8 @@
   "library.empty_title": "No saved titles for this filter",
   "library.empty_subtitle": "Your library is empty. Hold OK on any poster or press '+ Library' on the details screen.",
 
-  "addons.subtitle": "Add manifests from your phone at {0} or reorder priority below",
+  "addons.subtitle_active": "Temporary panel: {0} (PIN {1}) · or reorder priority below",
+  "addons.subtitle_off": "Manage and reorder priority below (or enable temporary panel in Settings → Diagnostics)",
   "addons.loading": "Loading addons...",
   "addons.count_summary": "{0} installed addons · order sets priority on Home and streams",
 
@@ -246,8 +248,14 @@
   "tracking.requesting_code": "Requesting code from {0}...",
   "tracking.waiting_approval": "Waiting for approval on phone or browser...",
 
-  "diagnostics.title": "Technical Diagnostics — Tizen {0} (.tpk DALi)",
-  "diagnostics.subtitle": "Use the tests below to validate Hardware AVPlay decoding, Proxy 127.0.0.1, Lottie and Remote Control.",
+  "diagnostics.title": "Technical Diagnostics — Tizen {0}",
+  "diagnostics.subtitle": "Remote access & live logs are OFF by default and open only with a random 6-digit PIN (auto-expires in 10 min).",
+  "diagnostics.lan_off_banner": "Remote Access & Logs: Disabled   ·   LocalStreamProxy: {0}",
+  "diagnostics.lan_active_banner": "Active: {0} (Logs: /logs)   ·   PIN: {1}   ·   Auto-off in ~{2} min",
+  "diagnostics.lan_enable": "Enable Remote Access / Logs",
+  "diagnostics.lan_enable_sub": "Generates 6-digit PIN · expires in 10 min",
+  "diagnostics.lan_disable": "Disable Remote Access",
+  "diagnostics.lan_disable_sub": "Current PIN {0} · closes LAN port now",
   "diagnostics.remote_title": "Samsung Smart Remote (Recent Keys)",
   "diagnostics.waiting_keys": "Waiting for keys...",
   "diagnostics.telemetry_title": "Player & Proxy 127.0.0.1 Telemetry",

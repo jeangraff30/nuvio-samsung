@@ -1,5 +1,6 @@
 using Nuvio.Tizen.Core.Localization;
 using Nuvio.Tizen.Core.Models;
+using Nuvio.Tizen.Core.Server;
 using Nuvio.Tizen.Poc.Theme;
 using Nuvio.Tizen.Poc.UI.Player;
 using Tizen.NUI;
@@ -41,6 +42,7 @@ public sealed class SettingsView : View
     private bool _traktConfigured;
     private bool _simklConfigured;
     private bool _animeSkipEnvClientConfigured;
+    private LanServerStateSnapshot? _lanServerState;
     private IReadOnlyList<(string Key, string Title, string Source)> _availableCatalogs = Array.Empty<(string, string, string)>();
     private bool _inSubPicker;
     private int _returnRowIndex;
@@ -232,7 +234,8 @@ public sealed class SettingsView : View
         bool simklConfigured = false,
         bool animeSkipEnvClientConfigured = false,
         IReadOnlyList<(string Key, string Title, string Source)>? availableCatalogs = null,
-        bool keepFocusIndex = false)
+        bool keepFocusIndex = false,
+        LanServerStateSnapshot? lanServerState = null)
     {
         _settings = settings;
         _traktSession = traktSession;
@@ -240,6 +243,7 @@ public sealed class SettingsView : View
         _traktConfigured = traktConfigured;
         _simklConfigured = simklConfigured;
         _animeSkipEnvClientConfigured = animeSkipEnvClientConfigured;
+        if (lanServerState is not null) _lanServerState = lanServerState;
         if (availableCatalogs is not null) _availableCatalogs = availableCatalogs;
         if (_inSubPicker)
         {
@@ -523,7 +527,10 @@ public sealed class SettingsView : View
 
         AddSectionLabel(L.T("settings.section_system"));
         AddPillRow(L.T("settings.clear_cache"), string.Empty, "gear", showChevron: true, () => ClearCacheRequested?.Invoke());
-        AddPillRow(L.T("settings.diagnostics"), string.Empty, "gear", showChevron: true, () => OpenDiagnosticsRequested?.Invoke());
+        var lanBadge = _lanServerState is { IsRunning: true }
+            ? $"PIN {_lanServerState.FormattedPin}"
+            : L.T("common.disabled");
+        AddPillRow(L.T("settings.diagnostics"), lanBadge, "gear", showChevron: true, () => OpenDiagnosticsRequested?.Invoke());
 
         for (int i = 0; i < _cards.Count; i++)
         {

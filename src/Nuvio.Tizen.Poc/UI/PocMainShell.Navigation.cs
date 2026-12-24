@@ -270,6 +270,7 @@ public sealed partial class PocMainShell
         _activeScreen = ActiveScreen.Diagnostics;
         UpdateTopBarVisibilityForScreen();
         SetOnlyVisible(_diagView);
+        _diagView.UpdateLanState(_lanServer.GetStateSnapshot());
         FocusManager.Instance.SetCurrentFocusView(_diagView.GetPrimaryFocusView());
     }
 
@@ -699,7 +700,7 @@ public sealed partial class PocMainShell
     {
         var state = _store.Current;
         _nuvioSidebar.UpdateProfileAndAddons(state);
-        _accountView.UpdateState(state, _lanUrl, _pendingTvLogin, _tvLoginStatus);
+        _accountView.UpdateState(state, _lanServer.GetStateSnapshot(), _pendingTvLogin, _tvLoginStatus);
         _welcomeLogin.UpdateLoginState(_pendingTvLogin, _tvLoginStatus);
 
         // If background SyncNowAsync updated profile list or resolved avatar URLs while picker is open, refresh it cleanly
