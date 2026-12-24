@@ -297,7 +297,10 @@ public sealed class TizenPlayerController : IDisposable
                     useProxy = true;
                     NuvioDiagnosticsLog.Write("SUB", "MKV com faixa ASS detectado — roteando via Proxy local para demux libass Fase 2");
                 }
-                var assTrackNums = mkvAssMeta.SubtitleTracks.Where(t => t.IsAssOrSsa && t.TrackNumber > 0).Select(t => t.TrackNumber).ToList();
+                var assTrackNums = mkvAssMeta.SubtitleTracks
+                    .Where(t => t.IsAssOrSsa && t.TrackNumber > 0 && !string.IsNullOrWhiteSpace(t.CodecPrivate))
+                    .Select(t => t.TrackNumber)
+                    .ToList();
                 var patchOffsets = mkvAssMeta.GetAssTrackTypePatchOffsets();
                 bool hideInHeader = patchOffsets.Count > 0;
                 if (hideInHeader)
@@ -731,10 +734,23 @@ public sealed class TizenPlayerController : IDisposable
             catch { /* ignore partial header read */ }
 
             var (sniffedMime, sniffedExt) = SniffContainerFromMagic(headerBuf, headerRead, origUri.AbsolutePath);
+            var contentLen = resp.Content.Headers.ContentRange?.Length
+                ?? resp.Content.Headers.ContentLength
+                ?? -1;
             MkvContainerMetadata? mkvMeta = null;
             if (string.Equals(sniffedExt, "mkv", StringComparison.OrdinalIgnoreCase) && headerRead >= 64)
             {
                 mkvMeta = MkvTrackMetadataParser.TryParse(headerBuf, headerRead);
+                if (mkvMeta is { IsTracksIncomplete: true, TracksOffset: >= 0 } && contentLen > mkvMeta.TracksOffset)
+                {
+                    using var tracksCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                    tracksCts.CancelAfter(TimeSpan.FromSeconds(6));
+                    var completeMeta = await FetchCompleteMkvTracksAsync(finalUri, headers, mkvMeta, contentLen, tracksCts.Token).ConfigureAwait(false);
+                    if (completeMeta is not null)
+                    {
+                        mkvMeta = completeMeta;
+                    }
+                }
             }
             byte[]? fullHead64 = null;
             if (headerRead >= 65536)
@@ -753,9 +769,6 @@ public sealed class TizenPlayerController : IDisposable
                 ? string.Join(",", resp.Headers.AcceptRanges)
                 : "none";
             var contentType = resp.Content.Headers.ContentType?.MediaType ?? "unknown";
-            var contentLen = resp.Content.Headers.ContentRange?.Length
-                ?? resp.Content.Headers.ContentLength
-                ?? -1;
             bool isOctet = contentType.Equals("application/octet-stream", StringComparison.OrdinalIgnoreCase) ||
                            contentType.Equals("binary/octet-stream", StringComparison.OrdinalIgnoreCase) ||
                            contentType.Equals("unknown", StringComparison.OrdinalIgnoreCase);
@@ -2614,7 +2627,7 @@ public sealed class TizenPlayerController : IDisposable
                 for (int i = 0; i < mkvTextSubs.Count; i++)
                 {
                     var mkvTrack = mkvTextSubs[i];
-                    bool hiddenAss = mkvTrack.IsAssOrSsa && mkvTrack.TrackTypeValueOffset >= 0;
+                    bool hiddenAss = mkvTrack.IsAssOrSsa && mkvTrack.TrackTypeValueOffset >= 0 && !string.IsNullOrWhiteSpace(mkvTrack.CodecPrivate);
                     int nativeIdx = (!hiddenAss && nextNativeIdx < nativeSubCount) ? nextNativeIdx++ : -1;
                     var rawLang = nativeIdx >= 0 ? SafeTrackLanguage(_player.SubtitleTrackInfo, nativeIdx) : mkvTrack.BestLanguageTag;
                     var effectiveLang = mkvTrack.BestLanguageTag;
@@ -2639,6 +2652,30 @@ public sealed class TizenPlayerController : IDisposable
                         IsForced = isForced
                     });
                     _embeddedSubtitleBindings.Add(new EmbeddedSubtitleBinding(i, nativeIdx, mkvTrack));
+                }
+                // Fallback de segurança: se Tracks ainda veio parcial (ex.: timeout de rede), preserva faixas extras expostas pela TV
+                while (nextNativeIdx < nativeSubCount)
+                {
+                    int uiIdx = _embeddedSubtitleTracks.Count;
+                    int nativeIdx = nextNativeIdx++;
+                    var rawLang = SafeTrackLanguage(_player.SubtitleTrackInfo, nativeIdx);
+                    var norm = TrackLanguageHelper.NormalizePlayerTrackLanguage(
+                        rawPlatformCode: rawLang,
+                        containerLanguageTag: null,
+                        trackName: null,
+                        streamHint: subStreamHint);
+                    langCounts[norm] = langCounts.TryGetValue(norm, out var c) ? c + 1 : 1;
+                    var pretty = TrackLanguageHelper.FormatLanguageName(norm, uiIdx + 1);
+                    var suffix = langCounts[norm] > 1 ? $" #{langCounts[norm]}" : string.Empty;
+                    _embeddedSubtitleTracks.Add(new PlayerTrackOption
+                    {
+                        Index = uiIdx,
+                        Language = norm == "und" ? rawLang : norm,
+                        Label = $"{pretty}{suffix}",
+                        DisplayName = pretty,
+                        IsForced = false
+                    });
+                    _embeddedSubtitleBindings.Add(new EmbeddedSubtitleBinding(uiIdx, nativeIdx, null));
                 }
                 _subtitleTrackCount = _embeddedSubtitleTracks.Count;
             }
@@ -3634,6 +3671,69 @@ public sealed class TizenPlayerController : IDisposable
         foreach (var b in snapshot)
         {
             _libass.ProcessRawMkvAssChunk(b.RawChunk, b.StartMs, b.DurationMs);
+        }
+    }
+
+    /// <summary>
+    /// Baixa o elemento Tracks (0x1654AE6B) completo quando ele ultrapassa os primeiros 256 KB
+    /// (comum em animes BD/fansub como Kaguya-sama com múltiplos cabeçalhos ASS grandes).
+    /// </summary>
+    private async Task<MkvContainerMetadata?> FetchCompleteMkvTracksAsync(
+        Uri finalUri,
+        IReadOnlyDictionary<string, string>? headers,
+        MkvContainerMetadata partialMeta,
+        long totalContentLength,
+        CancellationToken ct)
+    {
+        try
+        {
+            const long maxTracksBytes = 4L * 1024 * 1024; // 4 MB (mesmo teto do nuvio-native-legacy)
+            long tracksOffset = partialMeta.TracksOffset;
+            long tracksTotal = partialMeta.TracksTotalBytes;
+            if (tracksOffset < 0 || tracksOffset >= totalContentLength) return null;
+
+            if (tracksTotal <= 0)
+            {
+                long probeEnd = Math.Min(totalContentLength - 1, tracksOffset + 15);
+                var probeRange = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+                {
+                    ["Range"] = $"bytes={tracksOffset}-{probeEnd}"
+                };
+                var (probeResp, _) = await _proxy.SendWithRedirectsAsync(HttpMethod.Get, finalUri, headers, probeRange, ct).ConfigureAwait(false);
+                using var _ = probeResp;
+                if (!probeResp.IsSuccessStatusCode) return null;
+                var hdrBytes = await probeResp.Content.ReadAsByteArrayAsync(ct).ConfigureAwait(false);
+                if (!MkvTrackMetadataParser.TryReadTracksElementSize(hdrBytes, hdrBytes.Length, out int hLen, out long pLen))
+                {
+                    return null;
+                }
+                tracksTotal = hLen + pLen;
+            }
+
+            if (tracksTotal <= 0 || tracksTotal > maxTracksBytes) return null;
+            long rangeEnd = Math.Min(totalContentLength - 1, tracksOffset + tracksTotal - 1);
+            var fullRange = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+            {
+                ["Range"] = $"bytes={tracksOffset}-{rangeEnd}"
+            };
+
+            var (fullResp, _) = await _proxy.SendWithRedirectsAsync(HttpMethod.Get, finalUri, headers, fullRange, ct).ConfigureAwait(false);
+            using var _2 = fullResp;
+            if (!fullResp.IsSuccessStatusCode) return null;
+
+            var tracksBytes = await fullResp.Content.ReadAsByteArrayAsync(ct).ConfigureAwait(false);
+            var parsed = MkvTrackMetadataParser.TryParseCompleteTracksElement(tracksBytes, tracksBytes.Length, tracksOffset, partialMeta);
+            if (parsed is not null)
+            {
+                int assCount = parsed.SubtitleTracks.Count(t => t.IsAssOrSsa && !string.IsNullOrWhiteSpace(t.CodecPrivate));
+                NuvioDiagnosticsLog.Write("SUB", $"MKV Tracks completo baixado (offset={tracksOffset}, {tracksBytes.Length / 1024}KB): {parsed.AudioTracks.Count}a/{parsed.SubtitleTracks.Count}s ({assCount} ASS com CodecPrivate)");
+            }
+            return parsed;
+        }
+        catch (Exception ex)
+        {
+            NuvioDiagnosticsLog.Write("SUB", $"Aviso ao baixar MKV Tracks completo: {ex.Message}");
+            return null;
         }
     }
 

@@ -35,21 +35,25 @@ public sealed record MkvContainerMetadata(
     IReadOnlyList<MkvTrackInfo> SubtitleTracks,
     long SegmentDataOffset = -1,
     long TimestampScaleNs = 1_000_000,
-    long AttachmentsOffset = -1)
+    long AttachmentsOffset = -1,
+    long TracksOffset = -1,
+    long TracksTotalBytes = -1,
+    bool IsTracksIncomplete = false)
 {
     public bool HasAssSubtitleTrack => SubtitleTracks.Any(t => t.IsAssOrSsa);
 
     /// <summary>
     /// Byte offsets (relative to start of MKV file) of the 1-byte TrackType value (0x11) for
-    /// each ASS/SSA subtitle track. Patching those single bytes to 0x20 (Matroska Control) in the
-    /// local proxy hides ASS tracks from Samsung's mmplayer without altering any file offsets.
+    /// each ASS/SSA subtitle track with a valid CodecPrivate header. Patching those single bytes
+    /// to 0x20 (Matroska Control) in the local proxy hides ASS tracks from Samsung's mmplayer
+    /// without altering any file offsets.
     /// </summary>
     public IReadOnlyList<long> GetAssTrackTypePatchOffsets()
     {
         var offsets = new List<long>();
         foreach (var t in SubtitleTracks)
         {
-            if (t.IsAssOrSsa && t.TrackTypeValueOffset >= 0)
+            if (t.IsAssOrSsa && t.TrackTypeValueOffset >= 0 && !string.IsNullOrWhiteSpace(t.CodecPrivate))
             {
                 offsets.Add(t.TrackTypeValueOffset);
             }
@@ -90,7 +94,7 @@ public static class MkvTrackMetadataParser
     private const uint IdFileData = 0x465C;
     private const uint IdCluster = 0x1F43B675;
 
-    private const int MaxCodecPrivateBytes = 128 * 1024;
+    private const int MaxCodecPrivateBytes = 2 * 1024 * 1024;
     private const int MaxSingleFontBytes = 8 * 1024 * 1024;
     private const int MaxTotalFontBytes = 16 * 1024 * 1024;
     private const int MaxFontAttachments = 24;
@@ -125,6 +129,10 @@ public static class MkvTrackMetadataParser
             long segmentDataOffset = pos;
             long timestampScaleNs = 1_000_000;
             long attachmentsOffset = -1;
+            long tracksOffset = -1;
+            long tracksTotalBytes = -1;
+            bool tracksParsedComplete = false;
+            bool isTracksIncomplete = false;
             int segEnd = segSize < 0 ? end : (int)Math.Min((long)end, pos + segSize);
             var audio = new List<MkvTrackInfo>();
             var subs = new List<MkvTrackInfo>();
@@ -151,6 +159,11 @@ public static class MkvTrackMetadataParser
                     {
                         attachmentsOffset = segmentDataOffset + foundAttachRel;
                     }
+                    long foundTracksRel = ParseSeekHeadForElement(data, pos, seekEnd, IdTracks);
+                    if (foundTracksRel >= 0 && tracksOffset < 0)
+                    {
+                        tracksOffset = segmentDataOffset + foundTracksRel;
+                    }
                 }
                 else if (id == IdInfo)
                 {
@@ -163,8 +176,19 @@ public static class MkvTrackMetadataParser
                 }
                 else if (id == IdTracks)
                 {
+                    tracksOffset = elemStart;
+                    tracksTotalBytes = size > 0 ? (pos - elemStart) + size : -1;
+                    bool truncated = size > 0 && (pos + size) > segEnd;
                     int tracksEnd = size < 0 ? segEnd : (int)Math.Min((long)segEnd, pos + size);
-                    ParseTracksElement(data, pos, tracksEnd, audio, subs);
+                    ParseTracksElement(data, pos, tracksEnd, baseFileOffset: 0, audio, subs);
+                    if (truncated)
+                    {
+                        isTracksIncomplete = true;
+                    }
+                    else
+                    {
+                        tracksParsedComplete = true;
+                    }
                 }
                 else if (id == IdAttachments)
                 {
@@ -178,7 +202,12 @@ public static class MkvTrackMetadataParser
                 pos += (int)size;
             }
 
-            if (audio.Count == 0 && subs.Count == 0)
+            if (!tracksParsedComplete && tracksOffset >= 0)
+            {
+                isTracksIncomplete = true;
+            }
+
+            if (audio.Count == 0 && subs.Count == 0 && !isTracksIncomplete)
             {
                 return null;
             }
@@ -188,7 +217,73 @@ public static class MkvTrackMetadataParser
                 SubtitleTracks: subs,
                 SegmentDataOffset: segmentDataOffset,
                 TimestampScaleNs: timestampScaleNs,
-                AttachmentsOffset: attachmentsOffset);
+                AttachmentsOffset: attachmentsOffset,
+                TracksOffset: tracksOffset,
+                TracksTotalBytes: tracksTotalBytes,
+                IsTracksIncomplete: isTracksIncomplete);
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// Lê o cabeçalho EBML de um elemento Tracks (0x1654AE6B) no início de <paramref name="data"/>
+    /// para descobrir o tamanho completo quando Tracks excede o buffer inicial de 256 KB.
+    /// </summary>
+    public static bool TryReadTracksElementSize(byte[] data, int length, out int headerBytes, out long payloadSize)
+    {
+        headerBytes = 0;
+        payloadSize = 0;
+        if (data is null || length < 5) return false;
+        int pos = 0;
+        int end = Math.Min(length, data.Length);
+        if (!ReadElementHeader(data, end, ref pos, out uint id, out long size) || id != IdTracks || size <= 0)
+        {
+            return false;
+        }
+        headerBytes = pos;
+        payloadSize = size;
+        return true;
+    }
+
+    /// <summary>
+    /// Faz o parse completo de um elemento Tracks (0x1654AE6B) baixado via HTTP Range a partir de
+    /// <paramref name="tracksFileOffset"/>, preservando offsets absolutos no arquivo para patching 0x11->0x20.
+    /// </summary>
+    public static MkvContainerMetadata? TryParseCompleteTracksElement(
+        byte[] tracksElementData,
+        int length,
+        long tracksFileOffset,
+        MkvContainerMetadata baseMeta)
+    {
+        if (tracksElementData is null || length < 6 || tracksFileOffset < 0) return null;
+        try
+        {
+            int pos = 0;
+            int end = Math.Min(length, tracksElementData.Length);
+            if (!ReadElementHeader(tracksElementData, end, ref pos, out uint id, out long size) || id != IdTracks)
+            {
+                return null;
+            }
+            int tracksEnd = size < 0 ? end : (int)Math.Min((long)end, pos + size);
+            bool truncated = size > 0 && (pos + size) > end;
+            var audio = new List<MkvTrackInfo>();
+            var subs = new List<MkvTrackInfo>();
+            ParseTracksElement(tracksElementData, pos, tracksEnd, tracksFileOffset, audio, subs);
+            if (audio.Count == 0 && subs.Count == 0)
+            {
+                return null;
+            }
+            return baseMeta with
+            {
+                AudioTracks = audio,
+                SubtitleTracks = subs,
+                TracksOffset = tracksFileOffset,
+                TracksTotalBytes = size > 0 ? pos + size : tracksEnd,
+                IsTracksIncomplete = truncated
+            };
         }
         catch
         {
@@ -422,6 +517,7 @@ public static class MkvTrackMetadataParser
         byte[] data,
         int start,
         int end,
+        long baseFileOffset,
         List<MkvTrackInfo> audio,
         List<MkvTrackInfo> subs)
     {
@@ -437,7 +533,7 @@ public static class MkvTrackMetadataParser
             int elemEnd = size < 0 ? end : (int)Math.Min((long)end, pos + size);
             if (id == IdTrackEntry)
             {
-                var track = ParseTrackEntry(data, pos, elemEnd);
+                var track = ParseTrackEntry(data, pos, elemEnd, baseFileOffset);
                 if (track is not null)
                 {
                     if (track.TrackType == 2) audio.Add(track);
@@ -450,7 +546,7 @@ public static class MkvTrackMetadataParser
         }
     }
 
-    private static MkvTrackInfo? ParseTrackEntry(byte[] data, int start, int end)
+    private static MkvTrackInfo? ParseTrackEntry(byte[] data, int start, int end, long baseFileOffset)
     {
         int trackNumber = 0;
         int trackType = 0;
@@ -485,7 +581,7 @@ public static class MkvTrackMetadataParser
                     break;
                 case IdTrackType:
                     trackType = (int)ReadUInt(data, pos, payloadLen);
-                    trackTypeValueOffset = payloadLen == 1 ? pos : -1;
+                    trackTypeValueOffset = payloadLen == 1 ? baseFileOffset + pos : -1;
                     break;
                 case IdFlagDefault:
                     flagDefault = ReadUInt(data, pos, payloadLen) != 0;

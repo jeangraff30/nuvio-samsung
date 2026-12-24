@@ -221,4 +221,77 @@ public sealed class SubtitleParserTests
         Assert.Single(patchedMeta.SubtitleTracks);
         Assert.Equal("S_TEXT/UTF8", patchedMeta.SubtitleTracks[0].CodecId);
     }
+
+    [Fact]
+    public void MkvTrackMetadataParser_DetectsTruncatedTracksAndParsesCompleteElementWithAbsoluteOffsets()
+    {
+        static byte[] MakeElem(uint id, byte[] payload)
+        {
+            var list = new List<byte>();
+            if (id > 0xFFFFFF) list.Add((byte)(id >> 24));
+            if (id > 0xFFFF) list.Add((byte)((id >> 16) & 0xFF));
+            if (id > 0xFF) list.Add((byte)((id >> 8) & 0xFF));
+            list.Add((byte)(id & 0xFF));
+            if (payload.Length < 127)
+            {
+                list.Add((byte)(0x80 | payload.Length));
+            }
+            else
+            {
+                list.Add((byte)(0x40 | ((payload.Length >> 8) & 0x3F)));
+                list.Add((byte)(payload.Length & 0xFF));
+            }
+            list.AddRange(payload);
+            return list.ToArray();
+        }
+
+        var bigCodecPriv = System.Text.Encoding.UTF8.GetBytes("[Script Info]\nPlayResX: 1920\n" + new string(';', 300));
+
+        var ass1 = new List<byte>();
+        ass1.AddRange(MakeElem(0xD7, new byte[] { 5 }));
+        ass1.AddRange(MakeElem(0x83, new byte[] { 0x11 }));
+        ass1.AddRange(MakeElem(0x86, System.Text.Encoding.ASCII.GetBytes("S_TEXT/ASS")));
+        ass1.AddRange(MakeElem(0x63A2, bigCodecPriv));
+
+        var ass2 = new List<byte>();
+        ass2.AddRange(MakeElem(0xD7, new byte[] { 6 }));
+        ass2.AddRange(MakeElem(0x83, new byte[] { 0x11 }));
+        ass2.AddRange(MakeElem(0x22B59C, System.Text.Encoding.ASCII.GetBytes("por")));
+        ass2.AddRange(MakeElem(0x86, System.Text.Encoding.ASCII.GetBytes("S_TEXT/ASS")));
+        ass2.AddRange(MakeElem(0x63A2, bigCodecPriv));
+
+        var tracksPayload = new List<byte>();
+        tracksPayload.AddRange(MakeElem(0xAE, ass1.ToArray()));
+        tracksPayload.AddRange(MakeElem(0xAE, ass2.ToArray()));
+        var tracksElem = MakeElem(0x1654AE6B, tracksPayload.ToArray());
+
+        var mkv = new List<byte>();
+        mkv.AddRange(MakeElem(0x1A45DFA3, new byte[] { 0x42, 0x86, 0x81, 0x01 }));
+        var segHeaderAndTracks = MakeElem(0x18538067, tracksElem);
+        mkv.AddRange(segHeaderAndTracks);
+        var fullRaw = mkv.ToArray();
+
+        // Simulate initial 256KB probe cutting right in the middle of Track #5's CodecPrivate (before Track #6!)
+        int cutLen = fullRaw.Length - ass2.Count - 120;
+        var partial = MkvTrackMetadataParser.TryParse(fullRaw, cutLen);
+        Assert.NotNull(partial);
+        Assert.True(partial!.IsTracksIncomplete);
+        Assert.True(partial.TracksOffset > 0);
+        Assert.Equal(tracksElem.Length, partial.TracksTotalBytes);
+        // Track #5's CodecPrivate was truncated so it MUST NOT be hidden prematurely!
+        Assert.Empty(partial.GetAssTrackTypePatchOffsets());
+
+        // Now simulate FetchCompleteMkvTracksAsync fetching the exact Tracks element slice
+        var fetchedTracks = fullRaw[(int)partial.TracksOffset..((int)partial.TracksOffset + (int)partial.TracksTotalBytes)];
+        var complete = MkvTrackMetadataParser.TryParseCompleteTracksElement(fetchedTracks, fetchedTracks.Length, partial.TracksOffset, partial);
+        Assert.NotNull(complete);
+        Assert.False(complete!.IsTracksIncomplete);
+        Assert.Equal(2, complete.SubtitleTracks.Count);
+        Assert.All(complete.SubtitleTracks, t => Assert.False(string.IsNullOrWhiteSpace(t.CodecPrivate)));
+
+        var offsets = complete.GetAssTrackTypePatchOffsets();
+        Assert.Equal(2, offsets.Count);
+        Assert.Equal(0x11, fullRaw[offsets[0]]);
+        Assert.Equal(0x11, fullRaw[offsets[1]]);
+    }
 }
