@@ -58,9 +58,9 @@ public class NuvioFocusableCard : View
 
         if (_enableDepthShadow)
         {
-            // Authentic Nuvio TV resting ambient shadow + deeper lifted shadow on focus
-            _restingShadow = new Shadow(20f, NuvioThemeTokens.FromHex("#000000", 0.32f), new Vector2(0f, 8f), new Vector2(-2f, -2f));
-            _focusedShadow = new Shadow(46f, NuvioThemeTokens.FromHex("#000000", 0.62f), new Vector2(0f, 24f), new Vector2(-4f, -2f));
+            // GPU-efficient Nuvio TV resting shadow (10px blur) + lifted focused shadow (28px blur) for smooth 60 FPS TV scrolling
+            _restingShadow = new Shadow(10f, NuvioThemeTokens.FromHex("#000000", 0.28f), new Vector2(0f, 5f), new Vector2(-1f, -1f));
+            _focusedShadow = new Shadow(28f, NuvioThemeTokens.FromHex("#000000", 0.56f), new Vector2(0f, 16f), new Vector2(-3f, -1f));
             BoxShadow = _restingShadow;
         }
 

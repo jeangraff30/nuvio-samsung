@@ -42,6 +42,7 @@ public sealed class DetailView : View
     private bool _isScrolledDown;
     private bool _isStage2Deep;
     private float _activeStage2HeaderH = SeriesHeaderHeight;
+    private Action? _hydrateEpisodesAction;
     private Animation? _modeTransitionAnim;
     private Animation? _entryFadeAnim;
     private IReadOnlyDictionary<string, WatchProgressEntry> _progressMap = new Dictionary<string, WatchProgressEntry>();
@@ -370,6 +371,7 @@ public sealed class DetailView : View
         _heroWatchedIcon = null;
         _lastFocusedSeasonBtn = null;
         _activeEpisodesScrollRow = null;
+        _hydrateEpisodesAction = null;
         _activeEpisodeCardsByNumber.Clear();
         _sectionHeaders.Clear();
         _activeSectionHeaderIdx = -1;
@@ -486,15 +488,14 @@ public sealed class DetailView : View
         }
         else if (_isScrolledDown)
         {
-            float heroShift = -(Stage1PeekY - _activeStage2HeaderH);
             _blurVeil.PositionY = 0f;
             _blurVeil.Opacity = 1f;
             _blurVeil.Show();
             _stage2Header.PositionY = _isStage2Deep ? -_activeStage2HeaderH : 0f;
             _stage2Header.Show();
-            _heroLayer.PositionY = heroShift;
+            _heroLayer.PositionY = -NuvioThemeTokens.ViewportHeight;
             _heroLayer.Opacity = 1f;
-            _heroLayer.Show();
+            _heroLayer.Hide();
             _sectionsList.PositionY = _isStage2Deep ? 0f : _activeStage2HeaderH;
             _sectionsList.Opacity = 1f;
             _sectionsList.Show();
@@ -543,16 +544,21 @@ public sealed class DetailView : View
     {
         if (!scrolledDown) deep = false;
         if (_isScrolledDown == scrolledDown && _isStage2Deep == deep) return;
+        bool wasScrolledDown = _isScrolledDown;
         _isScrolledDown = scrolledDown;
         _isStage2Deep = deep;
 
         float headerH = _activeStage2HeaderH;
-        // Exact pixel-locked delta: Hero slides UP by (Stage1PeekY - headerH) while the peeking Stage 2 cards rise by the EXACT same distance!
-        float heroShift = -(Stage1PeekY - headerH);
-        float targetHeroY = scrolledDown ? heroShift : 0f;
+        // Move _heroLayer completely off-screen (-1080px) so ZERO pixels of Stage 1 UI or its black scrim ever overlap Stage 2!
+        float targetHeroY = scrolledDown ? -NuvioThemeTokens.ViewportHeight : 0f;
         float targetBlurY = scrolledDown ? 0f : Stage1PeekY;
         float targetHeaderY = scrolledDown ? (deep ? -headerH : 0f) : -headerH;
         float targetSectionsY = scrolledDown ? (deep ? 0f : headerH) : Stage1PeekY;
+
+        if (scrolledDown && !wasScrolledDown)
+        {
+            _hydrateEpisodesAction?.Invoke();
+        }
 
         try
         {
@@ -565,7 +571,8 @@ public sealed class DetailView : View
                 };
                 _modeTransitionAnim.Finished += (_, _) =>
                 {
-                    if (!_isScrolledDown) _blurVeil.Hide();
+                    if (_isScrolledDown) _heroLayer.Hide();
+                    else _blurVeil.Hide();
                 };
             }
             else
@@ -574,8 +581,11 @@ public sealed class DetailView : View
                 _modeTransitionAnim.Clear();
             }
 
-            _heroLayer.Opacity = 1f;
-            _heroLayer.Show();
+            if (!scrolledDown || !wasScrolledDown)
+            {
+                _heroLayer.Opacity = 1f;
+                _heroLayer.Show();
+            }
             _sectionsList.Opacity = 1f;
             _sectionsList.Show();
             _stage2Header.Opacity = 1f;
@@ -592,7 +602,10 @@ public sealed class DetailView : View
                 _sectionsList.ScrollToY(0f, animate: false);
             }
 
-            _modeTransitionAnim.AnimateTo(_heroLayer, "PositionY", targetHeroY);
+            if (!scrolledDown || !wasScrolledDown)
+            {
+                _modeTransitionAnim.AnimateTo(_heroLayer, "PositionY", targetHeroY);
+            }
             _modeTransitionAnim.AnimateTo(_blurVeil, "PositionY", targetBlurY);
             _modeTransitionAnim.AnimateTo(_stage2Header, "PositionY", targetHeaderY);
             _modeTransitionAnim.AnimateTo(_sectionsList, "PositionY", targetSectionsY);
@@ -608,8 +621,16 @@ public sealed class DetailView : View
             _blurVeil.PositionY = targetBlurY;
             _stage2Header.PositionY = targetHeaderY;
             _sectionsList.PositionY = targetSectionsY;
-            if (scrolledDown) _blurVeil.Show();
-            else _blurVeil.Hide();
+            if (scrolledDown)
+            {
+                _heroLayer.Hide();
+                _blurVeil.Show();
+            }
+            else
+            {
+                _heroLayer.Show();
+                _blurVeil.Hide();
+            }
         }
     }
 
@@ -1055,16 +1076,28 @@ public sealed class DetailView : View
 
         void HydrateEpisodeThumbsAround(int centerIdx)
         {
-            int start = Math.Max(0, centerIdx - 1);
-            int end = Math.Min(epThumbTargets.Count - 1, centerIdx + 5);
+            if (epThumbTargets.Count == 0) return;
+            int start = Math.Max(0, centerIdx - 2);
+            int end = Math.Min(epThumbTargets.Count - 1, centerIdx + 7);
             for (int idx = start; idx <= end; idx++)
             {
-                if (epThumbLoaded[idx]) continue;
-                epThumbLoaded[idx] = true;
                 var (imgView, url) = epThumbTargets[idx];
-                if (!string.IsNullOrWhiteSpace(url))
+                if (string.IsNullOrWhiteSpace(url)) continue;
+                // Only skip if already loaded AND ImageView actually holds a texture URL (retries automatically if an earlier load was missed!)
+                if (epThumbLoaded[idx] && !string.IsNullOrEmpty(imgView.ResourceUrl)) continue;
+                epThumbLoaded[idx] = true;
+                _imageCache.LoadInto(imgView, url, isBackdrop: true, desiredWidth: 418, desiredHeight: 234, fadeInOnLoad: true);
+            }
+
+            // Gently pre-warm the next 6 episode thumbs to disk cache on the background preload lane
+            int preStart = end + 1;
+            int preEnd = Math.Min(epThumbTargets.Count - 1, end + 6);
+            for (int idx = preStart; idx <= preEnd; idx++)
+            {
+                var preUrl = epThumbTargets[idx].Url;
+                if (!string.IsNullOrWhiteSpace(preUrl))
                 {
-                    _imageCache.LoadInto(imgView, url, isBackdrop: true, desiredWidth: 418, desiredHeight: 234);
+                    _imageCache.Preload(preUrl!, isBackdrop: true, maxWidthHint: 418);
                 }
             }
         }
@@ -1308,8 +1341,18 @@ public sealed class DetailView : View
         int featuredIdx = featuredEp is not null && featuredEp.Season == _selectedSeason
             ? Math.Max(0, eps.FindIndex(e => e.Episode == featuredEp.Episode))
             : 0;
-        HydrateEpisodeThumbsAround(featuredIdx);
-        if (featuredIdx > 0) epRow.ScrollToIndex(featuredIdx, animate: false);
+        HydrateEpisodeThumbsAround(0);
+        if (featuredIdx > 0)
+        {
+            HydrateEpisodeThumbsAround(featuredIdx);
+            epRow.ScrollToIndex(featuredIdx, animate: false);
+        }
+        _hydrateEpisodesAction = () =>
+        {
+            int curIdx = epRow.FocusedIndex >= 0 ? epRow.FocusedIndex : featuredIdx;
+            HydrateEpisodeThumbsAround(curIdx);
+        };
+        epRow.Scrolled += (idx, _) => HydrateEpisodeThumbsAround(idx);
         _sectionsList.AddEntry(section, sectionH, epCards.ToArray());
         return (seasonBtns, epCards, featuredIdx);
     }

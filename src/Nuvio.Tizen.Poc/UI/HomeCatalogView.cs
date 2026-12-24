@@ -1057,8 +1057,7 @@ public sealed class HomeCatalogView : View
             _heroStage = useSplit ? HeroScrollStage.Split : HeroScrollStage.Collapsed;
             _heroCollapsed = true;
             float rowsY = useSplit ? SplitRowsContentY : ScrolledRowsY;
-            float heroShift = useSplit ? SplitHeroShiftY : SplitHeroShiftY - 180f;
-            float heroOp = useSplit ? 1.0f : 0.0f;
+            float heroShift = useSplit ? SplitHeroShiftY : -NuvioThemeTokens.ViewportHeight;
             _rowsList.PositionY = rowsY;
             _rowsList.SizeHeight = ScrolledRowsH;
             _rowsBackdrop.PositionY = useSplit ? SplitRowsY : 0f;
@@ -1067,10 +1066,11 @@ public sealed class HomeCatalogView : View
             _heroBackdropLayer.PositionY = heroShift;
             _heroLeftScrim.PositionY = heroShift;
             _heroBottomScrim.PositionY = 680f + heroShift;
-            _heroContentLayer.Opacity = heroOp;
-            _heroBackdropLayer.Opacity = heroOp;
-            _heroLeftScrim.Opacity = heroOp;
-            _heroBottomScrim.Opacity = heroOp;
+            _heroContentLayer.Opacity = 1f;
+            _heroBackdropLayer.Opacity = 1f;
+            _heroLeftScrim.Opacity = 1f;
+            _heroBottomScrim.Opacity = 1f;
+            SetHeroLayersVisibility(useSplit);
             _rowsList.ScrollToIndex(targetRow, animate: false);
             _rowBindings[targetRow].ScrollRow.ScrollToIndex(targetCol, animate: false);
             if (Visibility && _lastFocusedView is not null)
@@ -1948,8 +1948,8 @@ private void AddContinueWatchingRow(List<WatchProgressEntry> items)
         _heroCollapsed = false;
         HeroCollapsedChanged?.Invoke(false);
         // Mantém _rowsList em 1080px de altura durante toda a descida para os cards continuarem visíveis até o rodapé (zero faixa cinza)
-        _rowsList.ScrollToY(0f, animate: true);
-        AnimateHeroScrollStage(HeroRowsPeekY, rowsBackdropY: HeroRowsPeekY, rowsBackdropOpacity: 0.0f, heroShiftY: 0f, heroOpacity: 1.0f);
+        if (_rowsList.FocusedIndex != 0) _rowsList.ScrollToY(0f, animate: true);
+        AnimateHeroScrollStage(HeroRowsPeekY, rowsBackdropY: HeroRowsPeekY, rowsBackdropOpacity: 0.0f, heroShiftY: 0f, hideHeroAfter: false);
     }
 
     private void OnRowEntered(int rowIdx, int colIdx)
@@ -1978,25 +1978,55 @@ private void AddContinueWatchingRow(List<WatchProgressEntry> items)
 
         if (targetStage == HeroScrollStage.Split)
         {
-            AnimateHeroScrollStage(SplitRowsContentY, rowsBackdropY: SplitRowsY, rowsBackdropOpacity: 1.0f, heroShiftY: SplitHeroShiftY, heroOpacity: 1.0f);
-            _rowsList.ScrollToIndex(rowIdx, animate: true);
+            AnimateHeroScrollStage(SplitRowsContentY, rowsBackdropY: SplitRowsY, rowsBackdropOpacity: 1.0f, heroShiftY: SplitHeroShiftY, hideHeroAfter: false);
+            if (_rowsList.FocusedIndex != rowIdx) _rowsList.ScrollToIndex(rowIdx, animate: true);
         }
         else
         {
-            AnimateHeroScrollStage(ScrolledRowsY, rowsBackdropY: 0f, rowsBackdropOpacity: 1.0f, heroShiftY: SplitHeroShiftY - 180f, heroOpacity: 0.0f);
-            _rowsList.ScrollToIndex(rowIdx, animate: true);
+            AnimateHeroScrollStage(ScrolledRowsY, rowsBackdropY: 0f, rowsBackdropOpacity: 1.0f, heroShiftY: -NuvioThemeTokens.ViewportHeight, hideHeroAfter: true);
+            if (_rowsList.FocusedIndex != rowIdx) _rowsList.ScrollToIndex(rowIdx, animate: true);
         }
     }
 
-    private void AnimateHeroScrollStage(float rowsY, float rowsBackdropY, float rowsBackdropOpacity, float heroShiftY, float heroOpacity)
+    private void SetHeroLayersVisibility(bool visible)
+    {
+        if (visible)
+        {
+            _heroBackdropLayer.Show();
+            _heroContentLayer.Show();
+            _heroLeftScrim.Show();
+            _heroBottomScrim.Show();
+        }
+        else
+        {
+            _heroBackdropLayer.Hide();
+            _heroContentLayer.Hide();
+            _heroLeftScrim.Hide();
+            _heroBottomScrim.Hide();
+        }
+    }
+
+    private void AnimateHeroScrollStage(float rowsY, float rowsBackdropY, float rowsBackdropOpacity, float heroShiftY, bool hideHeroAfter)
     {
         try
         {
+            if (!hideHeroAfter)
+            {
+                SetHeroLayersVisibility(true);
+            }
             if (_heroTransitionAnim is null)
             {
-                _heroTransitionAnim = new Animation(340)
+                _heroTransitionAnim = new Animation(320)
                 {
                     DefaultAlphaFunction = new AlphaFunction(new Vector2(0.22f, 1.0f), new Vector2(0.36f, 1.0f))
+                };
+                _heroTransitionAnim.Finished += (_, _) =>
+                {
+                    // Zero hidden 1920x1080 Hero GPU overdraw while browsing catalog rows below!
+                    if (_heroStage == HeroScrollStage.Collapsed)
+                    {
+                        SetHeroLayersVisibility(false);
+                    }
                 };
             }
             else
@@ -2004,6 +2034,13 @@ private void AddContinueWatchingRow(List<WatchProgressEntry> items)
                 _heroTransitionAnim.Stop();
                 _heroTransitionAnim.Clear();
             }
+
+            // Pure GPU PositionY transforms (no heavy 4-layer full-screen alpha blending during vertical scroll!)
+            _heroBackdropLayer.Opacity = 1f;
+            _heroContentLayer.Opacity = 1f;
+            _heroLeftScrim.Opacity = 1f;
+            _heroBottomScrim.Opacity = 1f;
+
             _heroTransitionAnim.AnimateTo(_rowsList, "PositionY", rowsY);
             _heroTransitionAnim.AnimateTo(_rowsBackdrop, "PositionY", rowsBackdropY);
             _heroTransitionAnim.AnimateTo(_rowsBackdrop, "Opacity", rowsBackdropOpacity);
@@ -2011,10 +2048,6 @@ private void AddContinueWatchingRow(List<WatchProgressEntry> items)
             _heroTransitionAnim.AnimateTo(_heroBackdropLayer, "PositionY", heroShiftY);
             _heroTransitionAnim.AnimateTo(_heroLeftScrim, "PositionY", heroShiftY);
             _heroTransitionAnim.AnimateTo(_heroBottomScrim, "PositionY", 680f + heroShiftY);
-            _heroTransitionAnim.AnimateTo(_heroContentLayer, "Opacity", heroOpacity);
-            _heroTransitionAnim.AnimateTo(_heroBackdropLayer, "Opacity", heroOpacity);
-            _heroTransitionAnim.AnimateTo(_heroLeftScrim, "Opacity", heroOpacity);
-            _heroTransitionAnim.AnimateTo(_heroBottomScrim, "Opacity", heroOpacity);
             _heroTransitionAnim.Play();
         }
         catch
@@ -2026,10 +2059,7 @@ private void AddContinueWatchingRow(List<WatchProgressEntry> items)
             _heroBackdropLayer.PositionY = heroShiftY;
             _heroLeftScrim.PositionY = heroShiftY;
             _heroBottomScrim.PositionY = 680f + heroShiftY;
-            _heroContentLayer.Opacity = heroOpacity;
-            _heroBackdropLayer.Opacity = heroOpacity;
-            _heroLeftScrim.Opacity = heroOpacity;
-            _heroBottomScrim.Opacity = heroOpacity;
+            SetHeroLayersVisibility(!hideHeroAfter);
         }
     }
 
@@ -2038,10 +2068,10 @@ private void AddContinueWatchingRow(List<WatchProgressEntry> items)
         if (centerRow == _lastHydratedRow) return;
         _pendingHydrateRow = centerRow;
 
-        // Short 80ms debounce so vertical scroll stays 60 FPS while nearby rows appear almost instantly
+        // Wait 360ms (AFTER the 320ms vertical scroll animation completes!) so GPU texture uploads NEVER stutter mid-scroll!
         if (_hydrateDebounceTimer is null)
         {
-            _hydrateDebounceTimer = new global::Tizen.NUI.Timer(80u);
+            _hydrateDebounceTimer = new global::Tizen.NUI.Timer(360u);
             _hydrateDebounceTimer.Tick += (_, _) =>
             {
                 _hydrateDebounceTimer.Stop();
@@ -2128,18 +2158,24 @@ private void AddContinueWatchingRow(List<WatchProgressEntry> items)
     private void HydrateRowsAround(int centerRow)
     {
         _lastHydratedRow = centerRow;
-        // Pipeline leve para TV/Emulador:
-        // 1) Carrega na GPU apenas a janela horizontal visível das fileiras [-1 .. +2] com fade-in suave.
-        // 2) Cards nas pontas fora da janela ficam em cinza (0 RAM) e fazem fade-in ao deslizar para a tela.
-        // 3) Libera texturas de fileiras distantes (delta < -2 ou delta > 3) para manter a VRAM enxuta.
+        // Pipeline leve para 60 FPS na TV:
+        // 1) Hidrata imediatamente a fileira ativa; fileiras vizinhas [-1, +1, +2] são postadas 1 por frame no UiThreadDispatcher
+        //    para evitar picos de upload de textura GPU durante rolagem rápida.
+        // 2) Libera texturas de fileiras distantes (delta < -2 ou delta > 3) para manter a VRAM enxuta.
+        if (centerRow >= 0 && centerRow < _rowBindings.Count)
+        {
+            SyncRowVisibleImages(centerRow);
+        }
+
         for (int i = 0; i < _rowBindings.Count; i++)
         {
             int delta = i - centerRow;
             var b = _rowBindings[i];
 
-            if (delta >= -1 && delta <= 2)
+            if (delta != 0 && delta >= -1 && delta <= 2)
             {
-                SyncRowVisibleImages(i);
+                int capturedIdx = i;
+                UiThreadDispatcher.Post(() => SyncRowVisibleImages(capturedIdx));
             }
             else if ((delta < -2 || delta > 3) && b.HydratedStartCard >= 0)
             {
