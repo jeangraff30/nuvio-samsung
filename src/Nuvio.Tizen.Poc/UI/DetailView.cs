@@ -19,7 +19,7 @@ namespace Nuvio.Tizen.Poc.UI;
 /// </summary>
 public sealed class DetailView : View
 {
-    private const float Stage1PeekY = 1004f;
+    private const float Stage1PeekY = 1026f;
     private const float SeriesHeaderHeight = 244f;
     private const float MovieHeaderHeightWithTrailers = 196f;
     private const float MovieHeaderHeightCompact = 152f;
@@ -661,12 +661,19 @@ public sealed class DetailView : View
         const float heroH = NuvioThemeTokens.ViewportHeight; // Full-screen 1080px edge-to-edge sobre o _ambientBackdrop persistente
         var section = _heroLayer;
 
-        // Subtle left-side readability vignette only (no heavy bottom black bar blocking peeking episodes or sliding across Stage 2!)
+        // Full-height left readability vignette (starts at Y=0 so ZERO horizontal seam ever appears mid-screen!)
+        // + smooth bottom dark gradient BEHIND _sectionsList (so Hero text pops cleanly WITHOUT darkening peeking episode cards!).
         section.Add(PlayerVisualHelper.CreateHorizontalGradient(
-            0f, 380f, 1120f, heroH - 380f,
-            (0.0f, NuvioThemeTokens.FromHex("#000000", 0.56f)),
-            (0.55f, NuvioThemeTokens.FromHex("#000000", 0.16f)),
+            0f, 0f, 1180f, heroH,
+            (0.0f, NuvioThemeTokens.FromHex("#000000", 0.62f)),
+            (0.50f, NuvioThemeTokens.FromHex("#000000", 0.18f)),
             (1.0f, Color.Transparent)));
+
+        section.Add(PlayerVisualHelper.CreateVerticalGradient(
+            0f, 480f, NuvioThemeTokens.ViewportWidth, heroH - 480f,
+            (0.0f, Color.Transparent),
+            (0.62f, NuvioThemeTokens.FromHex("#000000", 0.68f)),
+            (1.0f, NuvioThemeTokens.FromHex("#000000", 0.90f))));
 
         // Nuvio TV status pill above logo (e.g. "Novo episódio: quarta", "Novo", "Disponível em DD/MM/AAAA")
         var eyebrowText = BuildHeroEyebrowText(meta, isSeries);
@@ -1130,6 +1137,15 @@ public sealed class DetailView : View
             epThumbTargets.Add((thumbImg, thumbUrl));
             thumbBox.Add(thumbImg);
 
+            // Subtle unfocused dim veil (removed on focus so the focused episode pops bright white vs resting gray)
+            var thumbDimVeil = new View
+            {
+                Size = new Size(418f, 234f),
+                BackgroundColor = new Color(0f, 0f, 0f, 0.18f)
+            };
+            NuvioUiComponents.ApplyRoundedCorners(thumbDimVeil, NuvioUiComponents.CardCornerRadius);
+            thumbBox.Add(thumbDimVeil);
+
             var epScrim = PlayerVisualHelper.CreateVerticalGradient(
                 0f, 152f, 418f, 82f,
                 NuvioThemeTokens.BottomRadius(NuvioUiComponents.CardCornerRadius),
@@ -1137,63 +1153,87 @@ public sealed class DetailView : View
                 (1.0f, NuvioThemeTokens.FromHex("#000000", 0.78f)));
             thumbBox.Add(epScrim);
 
-            var durText = episode.RuntimeMinutes is > 0
-                ? $"▶  {episode.RuntimeMinutes} min"
-                : (!string.IsNullOrWhiteSpace(meta.Runtime) ? $"▶  {meta.Runtime}" : $"▶  Ep {episode.Episode}");
-            thumbBox.Add(new TextLabel
-            {
-                Position = new Position(16, 184),
-                Size = new Size(200, 28),
-                Text = durText,
-                FontFamily = NuvioThemeTokens.PrimaryFontFamily,
-                PixelSize = 18f,
-                TextColor = Color.White,
-                TextShadow = new TextShadow(Color.Black, new Vector2(0f, 2f), 4f)
-            });
-
             var progKey = WatchProgressEntry.BuildProgressKey(contentId, episode.Season, episode.Episode);
             bool hasProg = _progressMap.TryGetValue(progKey, out var prog) && prog is { IsCompleted: false, PositionMs: > 5_000 };
             bool epWatched = _watchedEpisodeKeys.Contains($"{meta.Id}:{episode.Season}:{episode.Episode}") || (prog?.IsCompleted == true);
 
-            if (epWatched)
+            // Bottom-left inline status row matching reference photo:
+            // - In progress (EP 1): [▶] [====--] 47 min (remaining)
+            // - Watched (EP 2/3):   [↺] 59 min
+            // - Unwatched (EP 4):   [▶] 1 h e 3 min
+            var unfocusedTint = new Color(1f, 1f, 1f, 0.72f);
+            var statusRow = new View
             {
-                var wBadge = new View
+                Position = new Position(16, 194),
+                Size = new Size(386, 26),
+                BackgroundColor = Color.Transparent,
+                Layout = new LinearLayout
                 {
-                    Position = new Position(356, 14),
-                    Size = new Size(34, 34),
-                    BackgroundColor = new Color(0f, 0f, 0f, 0.78f),
-                    CornerRadius = NuvioThemeTokens.UniformRadius(17f)
-                };
-                wBadge.Add(new TextLabel
-                {
-                    Size = new Size(34, 34),
-                    Text = "✓",
-                    FontFamily = NuvioThemeTokens.PrimaryFontFamily,
-                    PixelSize = 18f,
-                    TextColor = NuvioThemeTokens.Success,
-                    HorizontalAlignment = HorizontalAlignment.Center,
+                    LinearOrientation = LinearLayout.Orientation.Horizontal,
+                    CellPadding = new Size2D(8, 0),
                     VerticalAlignment = VerticalAlignment.Center
-                });
-                thumbBox.Add(wBadge);
-            }
+                }
+            };
 
+            string statusIconFile = epWatched && !hasProg ? "ic_nuvio_replay.svg" : "ic_nuvio_play.svg";
+            float statusIconSz = epWatched && !hasProg ? 18f : 15f;
+            var statusIcon = NuvioUiComponents.CreateMonochromeIcon(statusIconFile, 0f, 0f, statusIconSz, unfocusedTint);
+            statusRow.Add(statusIcon);
+
+            View? inlineProgressFill = null;
+            string statusText;
             if (hasProg && prog is not null)
             {
+                const float barW = 48f;
+                const float barH = 5f;
                 var pTrack = new View
                 {
-                    Position = new Position(16, 212),
-                    Size = new Size(372, 5),
+                    Size = new Size(barW, barH),
                     BackgroundColor = new Color(1f, 1f, 1f, 0.34f),
-                    CornerRadius = NuvioThemeTokens.UniformRadius(2.5f)
+                    CornerRadius = NuvioThemeTokens.UniformRadius(barH / 2f),
+                    CornerRadiusPolicy = VisualTransformPolicyType.Absolute
                 };
-                pTrack.Add(new View
+                inlineProgressFill = new View
                 {
-                    Size = new Size(Math.Max(14f, 372f * (float)Math.Clamp(prog.ProgressFraction, 0.02, 1.0)), 5),
-                    BackgroundColor = Color.White,
-                    CornerRadius = NuvioThemeTokens.UniformRadius(2.5f)
-                });
-                thumbBox.Add(pTrack);
+                    Size = new Size(Math.Max(6f, barW * (float)Math.Clamp(prog.ProgressFraction, 0.05, 1.0)), barH),
+                    BackgroundColor = unfocusedTint,
+                    CornerRadius = NuvioThemeTokens.UniformRadius(barH / 2f),
+                    CornerRadiusPolicy = VisualTransformPolicyType.Absolute
+                };
+                pTrack.Add(inlineProgressFill);
+                statusRow.Add(pTrack);
+
+                long remainingMs = prog.DurationMs > prog.PositionMs
+                    ? prog.DurationMs - prog.PositionMs
+                    : (episode.RuntimeMinutes is > 0 ? Math.Max(60_000L, episode.RuntimeMinutes.Value * 60_000L - prog.PositionMs) : 0L);
+                int remainingMin = remainingMs > 0
+                    ? Math.Max(1, (int)Math.Ceiling(remainingMs / 60_000.0))
+                    : (episode.RuntimeMinutes ?? 0);
+                statusText = remainingMin > 0
+                    ? FormatEpisodeDuration(remainingMin)
+                    : (!string.IsNullOrWhiteSpace(meta.Runtime) ? meta.Runtime! : $"Ep {episode.Episode}");
             }
+            else
+            {
+                statusText = episode.RuntimeMinutes is > 0
+                    ? FormatEpisodeDuration(episode.RuntimeMinutes.Value)
+                    : (!string.IsNullOrWhiteSpace(meta.Runtime) ? meta.Runtime! : $"Ep {episode.Episode}");
+            }
+
+            var statusTimeLbl = new TextLabel
+            {
+                WidthSpecification = LayoutParamPolicies.WrapContent,
+                HeightSpecification = LayoutParamPolicies.WrapContent,
+                Text = statusText,
+                FontFamily = NuvioThemeTokens.PrimaryFontFamily,
+                PixelSize = 18f,
+                TextColor = unfocusedTint,
+                TextShadow = new TextShadow(Color.Black, new Vector2(0f, 2f), 4f),
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            NuvioUiComponents.ApplyFontWeight(statusTimeLbl, "semibold");
+            statusRow.Add(statusTimeLbl);
+            thumbBox.Add(statusRow);
             card.Add(thumbBox);
 
             // Bottom Nuvio TV Frosted Metadata Box (authentic GPU blur ONLY on the single focused card!)
@@ -1218,36 +1258,45 @@ public sealed class DetailView : View
             bool blurApplied = false;
             infoBlurBg.Hide();
             infoBox.Add(infoBlurBg);
-            infoBox.Add(new TextLabel
+            var epEyebrowLbl = new TextLabel
             {
                 Position = new Position(18, 12),
                 Size = new Size(368, 22),
                 Text = L.F("detail.episode_n", episode.Episode),
                 FontFamily = NuvioThemeTokens.PrimaryFontFamily,
                 PixelSize = 15f,
-                TextColor = new Color(1f, 1f, 1f, 0.72f)
-            });
-            infoBox.Add(new TextLabel
+                TextColor = new Color(1f, 1f, 1f, 0.56f)
+            };
+            NuvioUiComponents.ApplyFontWeight(epEyebrowLbl, "semibold");
+            infoBox.Add(epEyebrowLbl);
+
+            var epTitleLbl = new TextLabel
             {
                 Position = new Position(18, 36),
                 Size = new Size(368, 28),
                 Text = string.IsNullOrWhiteSpace(episode.Title) ? $"Episódio {episode.Episode}" : episode.Title,
                 FontFamily = NuvioThemeTokens.PrimaryFontFamily,
                 PixelSize = 21f,
-                TextColor = Color.White,
+                TextColor = new Color(1f, 1f, 1f, 0.74f),
                 Ellipsis = true
-            });
-            infoBox.Add(new TextLabel
+            };
+            NuvioUiComponents.ApplyFontWeight(epTitleLbl, "bold");
+            infoBox.Add(epTitleLbl);
+
+            var epDescLbl = new TextLabel
             {
                 Position = new Position(18, 68),
                 Size = new Size(368, 78),
                 Text = episode.Overview ?? string.Empty,
                 FontFamily = NuvioThemeTokens.PrimaryFontFamily,
                 PixelSize = 17f,
-                TextColor = new Color(1f, 1f, 1f, 0.80f),
+                TextColor = new Color(1f, 1f, 1f, 0.58f),
                 MultiLine = true,
                 Ellipsis = true
-            });
+            };
+            infoBox.Add(epDescLbl);
+
+            TextLabel? epFooterLbl = null;
             var footerParts = new List<string>(2);
             if (!string.IsNullOrWhiteSpace(episode.Released))
             {
@@ -1275,21 +1324,21 @@ public sealed class DetailView : View
                 var footerText = footerParts.Count > 0
                     ? string.Join(" · ", footerParts) + (epHasCert ? " ·" : string.Empty)
                     : string.Empty;
-                var footerLbl = new TextLabel
+                epFooterLbl = new TextLabel
                 {
                     WidthSpecification = LayoutParamPolicies.WrapContent,
                     HeightSpecification = LayoutParamPolicies.WrapContent,
                     Text = footerText,
                     FontFamily = NuvioThemeTokens.PrimaryFontFamily,
                     PixelSize = 16f,
-                    TextColor = new Color(1f, 1f, 1f, 0.78f),
+                    TextColor = new Color(1f, 1f, 1f, 0.56f),
                     VerticalAlignment = VerticalAlignment.Center,
                     MultiLine = false,
                     Ellipsis = false
                 };
-                NuvioUiComponents.ApplyFontWeight(footerLbl, "semibold");
-                footerRow.Add(footerLbl);
-                _episodeFooterTargets[(episode.Season, episode.Episode)] = (footerLbl, episode.Released, epHasCert);
+                NuvioUiComponents.ApplyFontWeight(epFooterLbl, "semibold");
+                footerRow.Add(epFooterLbl);
+                _episodeFooterTargets[(episode.Season, episode.Episode)] = (epFooterLbl, episode.Released, epHasCert);
 
                 if (epHasCert)
                 {
@@ -1307,6 +1356,14 @@ public sealed class DetailView : View
             {
                 SetActiveSectionHeader(-1);
                 thumbBox.BorderlineWidth = 0f;
+                thumbDimVeil.Hide();
+                statusIcon.Color = Color.White;
+                statusTimeLbl.TextColor = Color.White;
+                if (inlineProgressFill is not null) inlineProgressFill.BackgroundColor = Color.White;
+                epEyebrowLbl.TextColor = new Color(1f, 1f, 1f, 0.86f);
+                epTitleLbl.TextColor = Color.White;
+                epDescLbl.TextColor = new Color(1f, 1f, 1f, 0.90f);
+                if (epFooterLbl is not null) epFooterLbl.TextColor = new Color(1f, 1f, 1f, 0.86f);
                 if (!blurApplied)
                 {
                     blurApplied = true;
@@ -1324,6 +1381,14 @@ public sealed class DetailView : View
             card.FocusLost += (_, _) =>
             {
                 thumbBox.BorderlineWidth = 0f;
+                thumbDimVeil.Show();
+                statusIcon.Color = unfocusedTint;
+                statusTimeLbl.TextColor = unfocusedTint;
+                if (inlineProgressFill is not null) inlineProgressFill.BackgroundColor = unfocusedTint;
+                epEyebrowLbl.TextColor = new Color(1f, 1f, 1f, 0.56f);
+                epTitleLbl.TextColor = new Color(1f, 1f, 1f, 0.74f);
+                epDescLbl.TextColor = new Color(1f, 1f, 1f, 0.58f);
+                if (epFooterLbl is not null) epFooterLbl.TextColor = new Color(1f, 1f, 1f, 0.56f);
                 infoBlurBg.Hide();
             };
             card.Activated += (_, _) => PlayEpisodeRequested?.Invoke(meta, episode);
@@ -1973,6 +2038,16 @@ public sealed class DetailView : View
         }
 
         return ordered.LastOrDefault(e => e.IsReleased) ?? ordered[0];
+    }
+
+    private static string FormatEpisodeDuration(int totalMinutes)
+    {
+        if (totalMinutes <= 0) return string.Empty;
+        int h = totalMinutes / 60;
+        int m = totalMinutes % 60;
+        if (h > 0 && m > 0) return $"{h} h e {m} min";
+        if (h > 0) return $"{h} h";
+        return $"{m} min";
     }
 
     private static string FormatShortDate(string raw)
