@@ -81,8 +81,16 @@ public sealed partial class PocMainShell
             _currentEpisode = null;
             _activeScreen = ActiveScreen.Detail;
             UpdateTopBarVisibilityForScreen();
-            SetOnlyVisible(_detailView);
-            _detailView.ShowLoading(item);
+            // Keep underlying Catalog visible behind _detailView during Stage 1 crossfade (0 -> 350ms) so there is zero hard cut!
+            _detailView.Show();
+            _detailView.RaiseToTop();
+            _detailView.ShowLoading(item, onBackgroundCovered: () =>
+            {
+                if (_activeScreen == ActiveScreen.Detail && _detailView.Visibility)
+                {
+                    SetOnlyVisible(_detailView);
+                }
+            });
         });
 
         try
@@ -266,25 +274,25 @@ public sealed partial class PocMainShell
                     meta = meta with { ImdbId = resolvedImdb };
                 }
 
+                Task<MetaDetail>? deferredTmdbTask = null;
                 if (parallelTmdbTask is not null)
                 {
-                    var enriched = await parallelTmdbTask.ConfigureAwait(false);
-                    meta = enriched with
+                    // Give parallel TMDB up to 380ms grace window; if slower, show Detail IMMEDIATELY and finish TMDB in background!
+                    var completed = await Task.WhenAny(parallelTmdbTask, Task.Delay(380, ct)).ConfigureAwait(false);
+                    if (completed == parallelTmdbTask)
                     {
-                        Id = meta.Id,
-                        ImdbId = !string.IsNullOrWhiteSpace(enriched.ImdbId) ? enriched.ImdbId : meta.ImdbId,
-                        Poster = !string.IsNullOrWhiteSpace(enriched.Poster) ? enriched.Poster : meta.Poster,
-                        Background = !string.IsNullOrWhiteSpace(enriched.Background) ? enriched.Background : meta.Background,
-                        Logo = !string.IsNullOrWhiteSpace(enriched.Logo) ? enriched.Logo : meta.Logo,
-                        Videos = meta.Videos.Count > 0 ? meta.Videos : enriched.Videos,
-                        AddonBaseUrl = !string.IsNullOrWhiteSpace(meta.AddonBaseUrl) ? meta.AddonBaseUrl : enriched.AddonBaseUrl,
-                        ImdbRating = !string.IsNullOrWhiteSpace(meta.ImdbRating) ? meta.ImdbRating : enriched.ImdbRating
-                    };
+                        var enriched = await parallelTmdbTask.ConfigureAwait(false);
+                        meta = MergeTmdbMeta(meta, enriched);
+                    }
+                    else
+                    {
+                        deferredTmdbTask = parallelTmdbTask;
+                    }
                 }
                 else if (enrichTmdb)
                 {
-                    // Ex.: kitsu:/mal: onde o imdbId só veio após FetchMetaAsync
-                    meta = await _tmdb.EnrichMetaAsync(meta, "pt-BR", ct).ConfigureAwait(false);
+                    // Ex.: kitsu:/mal: (como Black Clover) — NÃO bloqueia a abertura esperando TMDB; dispara em background!
+                    deferredTmdbTask = _tmdb.EnrichMetaAsync(meta, "pt-BR", ct);
                 }
 
                 if (_detailMetaCache.Count >= 48)
@@ -292,6 +300,11 @@ public sealed partial class PocMainShell
                     _detailMetaCache.Clear();
                 }
                 _detailMetaCache[detailCacheKey] = (DateTimeOffset.UtcNow, meta);
+
+                if (deferredTmdbTask is not null)
+                {
+                    _ = FinishTmdbEnrichmentInBackgroundAsync(meta, deferredTmdbTask, detailCacheKey, detailGen, ct);
+                }
             }
 
             ct.ThrowIfCancellationRequested();
@@ -333,6 +346,51 @@ public sealed partial class PocMainShell
         catch (Exception ex)
         {
             UiThreadDispatcher.Post(() => SetStatusMessage($"Erro detalhes: {ex.Message}"));
+        }
+    }
+
+    private static MetaDetail MergeTmdbMeta(MetaDetail baseMeta, MetaDetail enriched) =>
+        enriched with
+        {
+            Id = baseMeta.Id,
+            ImdbId = !string.IsNullOrWhiteSpace(enriched.ImdbId) ? enriched.ImdbId : baseMeta.ImdbId,
+            Poster = !string.IsNullOrWhiteSpace(enriched.Poster) ? enriched.Poster : baseMeta.Poster,
+            Background = !string.IsNullOrWhiteSpace(enriched.Background) ? enriched.Background : baseMeta.Background,
+            Logo = !string.IsNullOrWhiteSpace(enriched.Logo) ? enriched.Logo : baseMeta.Logo,
+            Videos = baseMeta.Videos.Count > 0 ? baseMeta.Videos : enriched.Videos,
+            AddonBaseUrl = !string.IsNullOrWhiteSpace(baseMeta.AddonBaseUrl) ? baseMeta.AddonBaseUrl : enriched.AddonBaseUrl,
+            ImdbRating = !string.IsNullOrWhiteSpace(baseMeta.ImdbRating) ? baseMeta.ImdbRating : enriched.ImdbRating
+        };
+
+    private async Task FinishTmdbEnrichmentInBackgroundAsync(
+        MetaDetail baseMeta,
+        Task<MetaDetail> tmdbTask,
+        string detailCacheKey,
+        long detailGen,
+        CancellationToken ct)
+    {
+        try
+        {
+            var enriched = await tmdbTask.ConfigureAwait(false);
+            if (ct.IsCancellationRequested || Volatile.Read(ref _detailGeneration) != detailGen) return;
+            var merged = MergeTmdbMeta(baseMeta, enriched);
+            _detailMetaCache[detailCacheKey] = (DateTimeOffset.UtcNow, merged);
+
+            UiThreadDispatcher.Post(() =>
+            {
+                if (Volatile.Read(ref _detailGeneration) != detailGen) return;
+                if (_activeScreen != ActiveScreen.Detail || _currentMeta is null ||
+                    !string.Equals(_currentMeta.Id, merged.Id, StringComparison.OrdinalIgnoreCase))
+                {
+                    return;
+                }
+                _currentMeta = merged;
+                BindDetailToCurrentMeta(preservePosition: true);
+            });
+        }
+        catch
+        {
+            // Background TMDB enrichment is best-effort.
         }
     }
 

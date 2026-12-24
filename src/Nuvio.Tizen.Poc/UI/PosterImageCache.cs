@@ -33,7 +33,7 @@ public sealed class PosterImageCache : IDisposable
 
     private readonly string _cacheDir;
     private readonly HttpClient _http;
-    private readonly SemaphoreSlim _visibleSemaphore = new(6, 6);
+    private readonly SemaphoreSlim _visibleSemaphore = new(8, 8);
     private readonly SemaphoreSlim _preloadSemaphore = new(4, 4);
     private readonly ConcurrentDictionary<string, Task<string?>> _inFlight = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, string> _knownCachedFiles = new(StringComparer.Ordinal);
@@ -345,25 +345,7 @@ public sealed class PosterImageCache : IDisposable
                     {
                         return;
                     }
-                    target.Opacity = 0f;
-                    bool faded = false;
-                    EventHandler<ImageView.ResourceReadyEventArgs>? onReady = null;
-                    onReady = (_, _) =>
-                    {
-                        target.ResourceReady -= onReady;
-                        if (faded) return;
-                        faded = true;
-                        UiAnimationHelper.FadeIn(target, 260);
-                    };
-                    target.ResourceReady += onReady;
-                    target.ResourceUrl = cachedPath;
-                    // Fallback in case DALi already had the texture resident and ResourceReady doesn't re-fire
-                    if (target.LoadingStatus == ImageView.LoadingStatusType.Ready && !faded)
-                    {
-                        target.ResourceReady -= onReady;
-                        faded = true;
-                        UiAnimationHelper.FadeIn(target, 260);
-                    }
+                    ApplyImageWithSafeFadeIn(target, cachedPath);
                 }
                 else
                 {
@@ -386,6 +368,62 @@ public sealed class PosterImageCache : IDisposable
         }
 
         _ = LoadAsync(target, url, cleanRaw, key, isBackdrop, desiredWidth, desiredHeight, fadeInOnLoad, upgradeSmallTmdb, lowResFallbackUrl, minNativeWidth);
+    }
+
+    private static void ApplyImageWithSafeFadeIn(ImageView target, string localPath)
+    {
+        // Use 0.01f instead of 0f so DALi's renderer NEVER culls texture decode/upload for zero-alpha ImageViews!
+        target.Opacity = 0.01f;
+        bool faded = false;
+        global::Tizen.NUI.Timer? safetyTimer = null;
+        EventHandler<ImageView.ResourceReadyEventArgs>? onReady = null;
+
+        void TriggerFade()
+        {
+            if (faded) return;
+            faded = true;
+            try { if (onReady is not null) target.ResourceReady -= onReady; } catch { }
+            var t = safetyTimer;
+            safetyTimer = null;
+            if (t is not null) { try { t.Stop(); t.Dispose(); } catch { } }
+            try
+            {
+                if (target.GetParent() is not null)
+                {
+                    UiAnimationHelper.FadeIn(target, 240);
+                }
+            }
+            catch
+            {
+                try { target.Opacity = 1f; } catch { }
+            }
+        }
+
+        onReady = (_, _) => TriggerFade();
+        target.ResourceReady += onReady;
+        target.ResourceUrl = localPath;
+
+        if (target.LoadingStatus == ImageView.LoadingStatusType.Ready)
+        {
+            TriggerFade();
+            return;
+        }
+
+        // Safety fallback: if DALi already had the texture resident and skips firing ResourceReady, guarantee visibility
+        try
+        {
+            safetyTimer = new global::Tizen.NUI.Timer(320u);
+            safetyTimer.Tick += (_, _) =>
+            {
+                TriggerFade();
+                return false;
+            };
+            safetyTimer.Start();
+        }
+        catch
+        {
+            TriggerFade();
+        }
     }
 
     private ImageSlotRect CaptureOriginalSlot(ImageView target)
@@ -635,24 +673,7 @@ public sealed class PosterImageCache : IDisposable
                     ApplyAspectPreservingLayout(target, path, desiredWidth, desiredHeight);
                     if (fadeInOnLoad)
                     {
-                        target.Opacity = 0f;
-                        bool faded = false;
-                        EventHandler<ImageView.ResourceReadyEventArgs>? onReady = null;
-                        onReady = (_, _) =>
-                        {
-                            target.ResourceReady -= onReady;
-                            if (faded) return;
-                            faded = true;
-                            UiAnimationHelper.FadeIn(target, 260);
-                        };
-                        target.ResourceReady += onReady;
-                        target.ResourceUrl = path;
-                        if (target.LoadingStatus == ImageView.LoadingStatusType.Ready && !faded)
-                        {
-                            target.ResourceReady -= onReady;
-                            faded = true;
-                            UiAnimationHelper.FadeIn(target, 260);
-                        }
+                        ApplyImageWithSafeFadeIn(target, path);
                     }
                     else
                     {
@@ -716,6 +737,11 @@ public sealed class PosterImageCache : IDisposable
             if (useTmdbProxy)
             {
                 bytes = await TryFetchImageBytesAsync(BuildWsrvProxyUrl(url), retryOnce: false).ConfigureAwait(false);
+                if (bytes is null)
+                {
+                    // Fallback back to direct TMDB if Cloudflare wsrv.nl hiccups
+                    bytes = await TryFetchImageBytesAsync(url, retryOnce: false).ConfigureAwait(false);
+                }
             }
             else
             {
@@ -740,7 +766,9 @@ public sealed class PosterImageCache : IDisposable
                 }
                 else if (bytes is null && !isPreload)
                 {
-                    bytes = await TryFetchImageBytesAsync(url, retryOnce: false).ConfigureAwait(false);
+                    // Retry once directly, then fall back to wsrv.nl proxy (handles exotic CDN TLS/AVIF/rate-limit issues!)
+                    bytes = await TryFetchImageBytesAsync(url, retryOnce: false).ConfigureAwait(false)
+                        ?? await TryFetchImageBytesAsync(BuildWsrvProxyUrl(url), retryOnce: false).ConfigureAwait(false);
                 }
             }
 

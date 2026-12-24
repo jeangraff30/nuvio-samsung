@@ -304,16 +304,48 @@ public sealed partial class PocMainShell
         {
             _activeScreen = ActiveScreen.PersonDetail;
             UpdateTopBarVisibilityForScreen();
-            SetOnlyVisible(_personDetailView);
-            var target = _personDetailView.GetPrimaryFocusView();
-            if (target is not null)
+            _personDetailView.Show();
+            _detailView.RaiseToTop();
+            _detailView.PlayExitCrossfadeAndHide(() =>
             {
-                FocusManager.Instance.SetCurrentFocusView(target);
-            }
+                if (_activeScreen == ActiveScreen.PersonDetail)
+                {
+                    SetOnlyVisible(_personDetailView);
+                    var target = _personDetailView.GetPrimaryFocusView();
+                    if (target is not null) FocusManager.Instance.SetCurrentFocusView(target);
+                }
+            });
             return;
         }
-        ShowSection(_originBeforeDetail, moveFocusToContent: true, preserveScrollPosition: true);
+
+        // Reveal the underlying origin screen (exact scroll & focused card preserved!) behind _detailView,
+        // then smoothly crossfade _detailView out (~280ms) preserving exact catalog scroll and focus.
+        var targetSection = _originBeforeDetail;
+        var originView = ResolveSectionView(targetSection);
+        originView?.Show();
+        _detailView.RaiseToTop();
+        _activeScreen = targetSection;
+        UpdateTopBarVisibilityForScreen();
+        _detailView.PlayExitCrossfadeAndHide(() =>
+        {
+            if (_activeScreen == targetSection)
+            {
+                ShowSection(targetSection, moveFocusToContent: true, preserveScrollPosition: true);
+            }
+        });
     }
+
+    private View? ResolveSectionView(ActiveScreen screen) => screen switch
+    {
+        ActiveScreen.Home or ActiveScreen.Series or ActiveScreen.Movies => _homeView,
+        ActiveScreen.Discover => _discoverView,
+        ActiveScreen.Collections => _collectionsView,
+        ActiveScreen.Search => _searchView,
+        ActiveScreen.Library => _libraryView,
+        ActiveScreen.SeeAll => _seeAllView,
+        ActiveScreen.PersonDetail => _personDetailView,
+        _ => _homeView
+    };
 
     private void OnUserSettingsChanged(AppUserSettings next)
     {

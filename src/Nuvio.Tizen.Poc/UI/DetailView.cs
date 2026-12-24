@@ -42,9 +42,12 @@ public sealed class DetailView : View
     private bool _isScrolledDown;
     private bool _isStage2Deep;
     private float _activeStage2HeaderH = SeriesHeaderHeight;
+    private int _episodesBuildGen;
+    private long _entryStartedTicks;
     private Action? _hydrateEpisodesAction;
     private Animation? _modeTransitionAnim;
     private Animation? _entryFadeAnim;
+    private Animation? _overlayRevealAnim;
     private IReadOnlyDictionary<string, WatchProgressEntry> _progressMap = new Dictionary<string, WatchProgressEntry>();
     private IReadOnlySet<string> _watchedEpisodeKeys = new HashSet<string>();
 
@@ -204,8 +207,9 @@ public sealed class DetailView : View
         return _primaryHeroPlayBtn;
     }
 
-    public void ShowLoading(CatalogItem preview)
+    public void ShowLoading(CatalogItem preview, Action? onBackgroundCovered = null)
     {
+        _episodesBuildGen++;
         _currentMeta = null;
         _recommendations = Array.Empty<CatalogItem>();
         _sectionsList.ClearEntries();
@@ -217,35 +221,41 @@ public sealed class DetailView : View
         _isScrolledDown = false;
         _isStage2Deep = false;
         _modeTransitionAnim?.Stop();
+        try { _overlayRevealAnim?.Stop(); _overlayRevealAnim?.Dispose(); _overlayRevealAnim = null; } catch { }
         _blurVeil.PositionY = 0f;
         _blurVeil.Opacity = 0f;
         _blurVeil.Hide();
         _stage2Header.PositionY = 96f;
         _stage2Header.Opacity = 0f;
-        _sectionsList.PositionY = Stage1PeekY;
+        _sectionsList.PositionY = Stage1PeekY + 14f;
+        _sectionsList.Opacity = 0f;
         _loadingLabel.Hide();
 
-        // Entrada suave em fade (EaseInOutSine 360ms) na tela de detalhes de filmes e séries
+        // Etapa 1 (0ms -> 350ms): Crossfade limpo para a arte full-bleed em tela cheia sobre o catálogo (sem textos ainda)
+        _entryStartedTicks = Environment.TickCount64;
         try
         {
             var oldEntry = _entryFadeAnim;
             _entryFadeAnim = null;
             try { oldEntry?.Stop(); oldEntry?.Dispose(); } catch { }
             Opacity = 0f;
-            _entryFadeAnim = new Animation(360)
+            var anim = new Animation(350)
             {
-                DefaultAlphaFunction = new AlphaFunction(AlphaFunction.BuiltinFunctions.EaseInOutSine)
+                DefaultAlphaFunction = new AlphaFunction(new Vector2(0.22f, 1.0f), new Vector2(0.36f, 1.0f))
             };
-            _entryFadeAnim.AnimateTo(this, "Opacity", 1.0f);
-            _entryFadeAnim.Play();
+            anim.AnimateTo(this, "Opacity", 1.0f);
+            anim.Finished += (_, _) => onBackgroundCovered?.Invoke();
+            _entryFadeAnim = anim;
+            anim.Play();
         }
         catch
         {
             Opacity = 1f;
+            onBackgroundCovered?.Invoke();
         }
 
-        // Mantém a interface oculta inicialmente para entrar com fade suave sobre o fundo já exibido
-        _heroLayer.PositionY = 20f;
+        // Mantém a interface oculta inicialmente para entrar na Etapa 2 (300ms -> 650ms) com fade + leve subida
+        _heroLayer.PositionY = 14f;
         _heroLayer.Opacity = 0f;
         _heroLayer.Show();
 
@@ -340,13 +350,46 @@ public sealed class DetailView : View
         RebuildAllSections(focusPrimary: !keepCurrentStage, animateHeroFadeIn: animateHeroIn, restoreExactFocus: keepCurrentStage);
     }
 
+    public void PlayExitCrossfadeAndHide(Action onFinished)
+    {
+        _episodesBuildGen++;
+        try
+        {
+            _modeTransitionAnim?.Stop();
+            _overlayRevealAnim?.Stop();
+            var oldEntry = _entryFadeAnim;
+            _entryFadeAnim = null;
+            try { oldEntry?.Stop(); oldEntry?.Dispose(); } catch { }
+
+            var anim = new Animation(280)
+            {
+                DefaultAlphaFunction = new AlphaFunction(new Vector2(0.22f, 1.0f), new Vector2(0.36f, 1.0f))
+            };
+            anim.AnimateTo(this, "Opacity", 0f);
+            anim.Finished += (_, _) =>
+            {
+                Hide();
+                Opacity = 1f;
+                onFinished();
+            };
+            _entryFadeAnim = anim;
+            anim.Play();
+        }
+        catch
+        {
+            Hide();
+            Opacity = 1f;
+            onFinished();
+        }
+    }
+
     public void BindRecommendations(IReadOnlyList<CatalogItem> recs)
     {
         _recommendations = recs;
         // Only rebuild if user is still at the Hero top so scrolling through Episodes is never interrupted!
         if (_currentMeta is not null && Visibility && !_isScrolledDown)
         {
-            RebuildAllSections(focusPrimary: false);
+            RebuildAllSections(focusPrimary: false, animateHeroFadeIn: false, restoreExactFocus: true);
         }
     }
 
@@ -366,6 +409,7 @@ public sealed class DetailView : View
         var meta = _currentMeta;
         bool isSeries = meta.Type.Equals("series", StringComparison.OrdinalIgnoreCase) && meta.Videos.Count > 0;
 
+        _episodesBuildGen++;
         _sectionsList.ClearEntries();
         ClearStage2Header();
         ClearHeroLayer();
@@ -479,12 +523,21 @@ public sealed class DetailView : View
             _stage2Header.Opacity = 0f;
             _stage2Header.Show();
             _heroLayer.Show();
-            _heroLayer.Opacity = 1f;
-            _heroLayer.PositionY = 0f;
             _sectionsList.Show();
-            _sectionsList.Opacity = 1f;
-            _sectionsList.PositionY = Stage1PeekY;
             _sectionsList.ScrollToY(0f, animate: false);
+
+            if (animateHeroFadeIn)
+            {
+                // Etapa 2 (300ms -> 650ms): UI Overlay + bottom peek entram juntos com fade-in (0->1) + leve subida (+14px -> 0)
+                PlayHeroOverlayReveal();
+            }
+            else
+            {
+                _heroLayer.Opacity = 1f;
+                _heroLayer.PositionY = 0f;
+                _sectionsList.Opacity = 1f;
+                _sectionsList.PositionY = Stage1PeekY;
+            }
             if (_primaryHeroPlayBtn is not null)
             {
                 FocusManager.Instance.SetCurrentFocusView(_primaryHeroPlayBtn);
@@ -542,6 +595,43 @@ public sealed class DetailView : View
         {
             int hIdx = Math.Clamp(_lastFocusedHeroBtnIndex, 0, heroButtons.Count - 1);
             FocusManager.Instance.SetCurrentFocusView(heroButtons[hIdx]);
+        }
+    }
+
+    private void PlayHeroOverlayReveal()
+    {
+        try
+        {
+            _overlayRevealAnim?.Stop();
+            _overlayRevealAnim?.Dispose();
+
+            _heroLayer.Opacity = 0f;
+            _heroLayer.PositionY = 14f;
+            _sectionsList.Opacity = 0f;
+            _sectionsList.PositionY = Stage1PeekY + 14f;
+
+            // Ensure Stage 2 overlay reveal starts around ~280-300ms after Stage 1 full-bleed crossfade began
+            long elapsed = Environment.TickCount64 - _entryStartedTicks;
+            int delayMs = elapsed >= 0 && elapsed < 280 ? (int)(280 - elapsed) : 0;
+            const int revealMs = 350;
+
+            var anim = new Animation(delayMs + revealMs)
+            {
+                DefaultAlphaFunction = new AlphaFunction(new Vector2(0.22f, 1.0f), new Vector2(0.36f, 1.0f))
+            };
+            anim.AnimateTo(_heroLayer, "Opacity", 1f, delayMs, delayMs + revealMs);
+            anim.AnimateTo(_heroLayer, "PositionY", 0f, delayMs, delayMs + revealMs);
+            anim.AnimateTo(_sectionsList, "Opacity", 1f, delayMs, delayMs + revealMs);
+            anim.AnimateTo(_sectionsList, "PositionY", Stage1PeekY, delayMs, delayMs + revealMs);
+            _overlayRevealAnim = anim;
+            anim.Play();
+        }
+        catch
+        {
+            _heroLayer.Opacity = 1f;
+            _heroLayer.PositionY = 0f;
+            _sectionsList.Opacity = 1f;
+            _sectionsList.PositionY = Stage1PeekY;
         }
     }
 
@@ -1123,44 +1213,21 @@ public sealed class DetailView : View
         _activeEpisodesScrollRow = epRow;
         section.Add(epRow);
 
-        var epCards = new List<View>();
-        var epThumbTargets = new List<(ImageView Img, string? Url)>(eps.Count);
+        var epCards = new List<View>(eps.Count);
+        var epMaterialized = new bool[eps.Count];
+        var epThumbImgByIdx = new ImageView?[eps.Count];
+        var epThumbUrlByIdx = new string?[eps.Count];
         var epThumbLoaded = new bool[eps.Count];
+        var epFocusCallbacks = new Action<bool>?[eps.Count];
         _episodeFooterTargets.Clear();
         var contentId = !string.IsNullOrWhiteSpace(meta.ImdbId) ? meta.ImdbId! : meta.Id;
+        int buildGen = _episodesBuildGen;
+        var unfocusedTint = new Color(1f, 1f, 1f, 0.72f);
 
-        void HydrateEpisodeThumbsAround(int centerIdx)
-        {
-            if (epThumbTargets.Count == 0) return;
-            int start = Math.Max(0, centerIdx - 2);
-            int end = Math.Min(epThumbTargets.Count - 1, centerIdx + 7);
-            for (int idx = start; idx <= end; idx++)
-            {
-                var (imgView, url) = epThumbTargets[idx];
-                if (string.IsNullOrWhiteSpace(url)) continue;
-                // Only skip if already loaded AND ImageView actually holds a texture URL (retries automatically if an earlier load was missed!)
-                if (epThumbLoaded[idx] && !string.IsNullOrEmpty(imgView.ResourceUrl)) continue;
-                epThumbLoaded[idx] = true;
-                _imageCache.LoadInto(imgView, url, isBackdrop: true, desiredWidth: 418, desiredHeight: 234, fadeInOnLoad: true);
-            }
-
-            // Gently pre-warm the next 6 episode thumbs to disk cache on the background preload lane
-            int preStart = end + 1;
-            int preEnd = Math.Min(epThumbTargets.Count - 1, end + 6);
-            for (int idx = preStart; idx <= preEnd; idx++)
-            {
-                var preUrl = epThumbTargets[idx].Url;
-                if (!string.IsNullOrWhiteSpace(preUrl))
-                {
-                    _imageCache.Preload(preUrl!, isBackdrop: true, maxWidthHint: 418);
-                }
-            }
-        }
-
+        // Cria somente o esqueleto leve de foco (1 view por episódio) e materializa as 18 views internas
+        // sob demanda para séries extensas (ex.: Black Clover com 170+ eps) abrirem instantaneamente (<10ms).
         for (int epIdx = 0; epIdx < eps.Count; epIdx++)
         {
-            int localEpIdx = epIdx;
-            var episode = eps[epIdx];
             var card = new NuvioFocusableCard(
                 width: 418f,
                 height: 438f,
@@ -1170,8 +1237,20 @@ public sealed class DetailView : View
                 cornerRadius: 24f,
                 focusedScale: 1.04f,
                 borderless: true);
+            epRow.AddItem(card);
+            epCards.Add(card);
+            _activeEpisodeCardsByNumber[eps[epIdx].Episode] = card;
+        }
 
-            // Top 16:9 Thumbnail with REAL GPU curved corners (hidratação sob demanda para abrir instantaneamente)
+        void MaterializeEpisodeCard(int idx)
+        {
+            if (idx < 0 || idx >= eps.Count || epMaterialized[idx] || buildGen != _episodesBuildGen) return;
+            epMaterialized[idx] = true;
+
+            var episode = eps[idx];
+            var card = epCards[idx];
+
+            // Top 16:9 Thumbnail with REAL GPU curved corners (hidratação sob demanda)
             var thumbBox = new View
             {
                 Position = new Position(0, 0),
@@ -1186,7 +1265,8 @@ public sealed class DetailView : View
             };
             NuvioUiComponents.ApplyRoundedCorners(thumbImg, NuvioUiComponents.CardCornerRadius);
             var thumbUrl = !string.IsNullOrWhiteSpace(episode.Thumbnail) ? episode.Thumbnail : meta.Background;
-            epThumbTargets.Add((thumbImg, thumbUrl));
+            epThumbImgByIdx[idx] = thumbImg;
+            epThumbUrlByIdx[idx] = thumbUrl;
             thumbBox.Add(thumbImg);
 
             // Subtle unfocused dim veil (removed on focus so the focused episode pops bright white vs resting gray)
@@ -1209,11 +1289,10 @@ public sealed class DetailView : View
             bool hasProg = _progressMap.TryGetValue(progKey, out var prog) && prog is { IsCompleted: false, PositionMs: > 5_000 };
             bool epWatched = _watchedEpisodeKeys.Contains($"{meta.Id}:{episode.Season}:{episode.Episode}") || (prog?.IsCompleted == true);
 
-            // Bottom-left inline status row matching reference photo:
+            // Bottom-left inline status row:
             // - In progress (EP 1): [▶] [====--] 47 min (remaining)
             // - Watched (EP 2/3):   [↺] 59 min
             // - Unwatched (EP 4):   [▶] 1 h e 3 min
-            var unfocusedTint = new Color(1f, 1f, 1f, 0.72f);
             var statusRow = new View
             {
                 Position = new Position(16, 192),
@@ -1354,9 +1433,15 @@ public sealed class DetailView : View
             {
                 footerParts.Add(FormatShortDate(episode.Released!));
             }
-            if (!string.IsNullOrWhiteSpace(episode.Rating))
+            var epRating = episode.Rating;
+            if (string.IsNullOrWhiteSpace(epRating) && _currentMeta is not null)
             {
-                footerParts.Add($"★ {episode.Rating}");
+                var refreshed = _currentMeta.Videos.FirstOrDefault(v => v.Season == episode.Season && v.Episode == episode.Episode);
+                if (!string.IsNullOrWhiteSpace(refreshed?.Rating)) epRating = refreshed!.Rating;
+            }
+            if (!string.IsNullOrWhiteSpace(epRating))
+            {
+                footerParts.Add($"★ {epRating}");
             }
             bool epHasCert = !string.IsNullOrWhiteSpace(meta.Certification);
             if (footerParts.Count > 0 || epHasCert)
@@ -1404,27 +1489,85 @@ public sealed class DetailView : View
             }
             card.Add(infoBox);
 
+            epFocusCallbacks[idx] = isFocused =>
+            {
+                thumbBox.BorderlineWidth = 0f;
+                if (isFocused)
+                {
+                    thumbDimVeil.Hide();
+                    statusIcon.Color = Color.White;
+                    statusTimeLbl.TextColor = Color.White;
+                    if (inlineProgressFill is not null) inlineProgressFill.BackgroundColor = Color.White;
+                    epEyebrowLbl.TextColor = new Color(1f, 1f, 1f, 0.86f);
+                    epTitleLbl.TextColor = Color.White;
+                    epDescLbl.TextColor = new Color(1f, 1f, 1f, 0.90f);
+                    if (epFooterLbl is not null) epFooterLbl.TextColor = new Color(1f, 1f, 1f, 0.86f);
+                    if (!blurApplied)
+                    {
+                        blurApplied = true;
+                        if (!UiAnimationHelper.TryApplyBackgroundBlur(infoBlurBg, 24f))
+                        {
+                            infoBlurBg.BackgroundColor = NuvioThemeTokens.FromHex("#232323", 0.84f);
+                        }
+                    }
+                    infoBlurBg.Show();
+                }
+                else
+                {
+                    thumbDimVeil.Show();
+                    statusIcon.Color = unfocusedTint;
+                    statusTimeLbl.TextColor = unfocusedTint;
+                    if (inlineProgressFill is not null) inlineProgressFill.BackgroundColor = unfocusedTint;
+                    epEyebrowLbl.TextColor = new Color(1f, 1f, 1f, 0.56f);
+                    epTitleLbl.TextColor = new Color(1f, 1f, 1f, 0.74f);
+                    epDescLbl.TextColor = new Color(1f, 1f, 1f, 0.58f);
+                    if (epFooterLbl is not null) epFooterLbl.TextColor = new Color(1f, 1f, 1f, 0.56f);
+                    infoBlurBg.Hide();
+                }
+            };
+        }
+
+        void HydrateEpisodeThumbsAround(int centerIdx)
+        {
+            if (eps.Count == 0 || buildGen != _episodesBuildGen) return;
+            int start = Math.Max(0, centerIdx - 2);
+            int end = Math.Min(eps.Count - 1, centerIdx + 7);
+            for (int idx = start; idx <= end; idx++)
+            {
+                MaterializeEpisodeCard(idx);
+                var imgView = epThumbImgByIdx[idx];
+                var url = epThumbUrlByIdx[idx];
+                if (imgView is null || string.IsNullOrWhiteSpace(url)) continue;
+                // Re-tenta automaticamente se o ImageView ficou sem textura ou invisível (Opacity < 0.05)
+                if (epThumbLoaded[idx] && !string.IsNullOrEmpty(imgView.ResourceUrl) && imgView.Opacity >= 0.05f) continue;
+                epThumbLoaded[idx] = true;
+                _imageCache.LoadInto(imgView, url, isBackdrop: true, desiredWidth: 418, desiredHeight: 234, fadeInOnLoad: true);
+            }
+
+            // Gently pre-warm the next 6 episode thumbs to disk cache on the background preload lane
+            int preStart = end + 1;
+            int preEnd = Math.Min(eps.Count - 1, end + 6);
+            for (int idx = preStart; idx <= preEnd; idx++)
+            {
+                var preUrl = !string.IsNullOrWhiteSpace(eps[idx].Thumbnail) ? eps[idx].Thumbnail : meta.Background;
+                if (!string.IsNullOrWhiteSpace(preUrl))
+                {
+                    _imageCache.Preload(preUrl!, isBackdrop: true, maxWidthHint: 418);
+                }
+            }
+        }
+
+        for (int epIdx = 0; epIdx < eps.Count; epIdx++)
+        {
+            int localEpIdx = epIdx;
+            var episode = eps[epIdx];
+            var card = (NuvioFocusableCard)epCards[epIdx];
+
             card.FocusGained += (_, _) =>
             {
+                MaterializeEpisodeCard(localEpIdx);
                 SetActiveSectionHeader(-1);
-                thumbBox.BorderlineWidth = 0f;
-                thumbDimVeil.Hide();
-                statusIcon.Color = Color.White;
-                statusTimeLbl.TextColor = Color.White;
-                if (inlineProgressFill is not null) inlineProgressFill.BackgroundColor = Color.White;
-                epEyebrowLbl.TextColor = new Color(1f, 1f, 1f, 0.86f);
-                epTitleLbl.TextColor = Color.White;
-                epDescLbl.TextColor = new Color(1f, 1f, 1f, 0.90f);
-                if (epFooterLbl is not null) epFooterLbl.TextColor = new Color(1f, 1f, 1f, 0.86f);
-                if (!blurApplied)
-                {
-                    blurApplied = true;
-                    if (!UiAnimationHelper.TryApplyBackgroundBlur(infoBlurBg, 24f))
-                    {
-                        infoBlurBg.BackgroundColor = NuvioThemeTokens.FromHex("#232323", 0.84f);
-                    }
-                }
-                infoBlurBg.Show();
+                epFocusCallbacks[localEpIdx]?.Invoke(true);
                 HydrateEpisodeThumbsAround(localEpIdx);
                 _lastFocusedEpisodeNumber = episode.Episode;
                 _lastFocusWasSeasonPill = false;
@@ -1432,23 +1575,10 @@ public sealed class DetailView : View
             };
             card.FocusLost += (_, _) =>
             {
-                thumbBox.BorderlineWidth = 0f;
-                thumbDimVeil.Show();
-                statusIcon.Color = unfocusedTint;
-                statusTimeLbl.TextColor = unfocusedTint;
-                if (inlineProgressFill is not null) inlineProgressFill.BackgroundColor = unfocusedTint;
-                epEyebrowLbl.TextColor = new Color(1f, 1f, 1f, 0.56f);
-                epTitleLbl.TextColor = new Color(1f, 1f, 1f, 0.74f);
-                epDescLbl.TextColor = new Color(1f, 1f, 1f, 0.58f);
-                if (epFooterLbl is not null) epFooterLbl.TextColor = new Color(1f, 1f, 1f, 0.56f);
-                infoBlurBg.Hide();
+                epFocusCallbacks[localEpIdx]?.Invoke(false);
             };
             card.Activated += (_, _) => PlayEpisodeRequested?.Invoke(meta, episode);
             card.LongPressed += (_, _) => EpisodeLongPressed?.Invoke(meta, episode);
-
-            epRow.AddItem(card);
-            epCards.Add(card);
-            _activeEpisodeCardsByNumber[episode.Episode] = card;
         }
 
         int featuredIdx = featuredEp is not null && featuredEp.Season == _selectedSeason
@@ -1460,6 +1590,32 @@ public sealed class DetailView : View
             HydrateEpisodeThumbsAround(featuredIdx);
             epRow.ScrollToIndex(featuredIdx, animate: false);
         }
+
+        // Materializa progressivamente os episódios próximos em lotes minúsculos de 3 por frame na UI thread
+        int bgStart = Math.Max(0, featuredIdx - 4);
+        int bgEnd = Math.Min(eps.Count - 1, featuredIdx + 18);
+        void ScheduleNextChunk(int cursor)
+        {
+            if (cursor > bgEnd || buildGen != _episodesBuildGen) return;
+            UiThreadDispatcher.Post(() =>
+            {
+                if (buildGen != _episodesBuildGen) return;
+                int built = 0;
+                int c = cursor;
+                while (c <= bgEnd && built < 3)
+                {
+                    if (!epMaterialized[c])
+                    {
+                        MaterializeEpisodeCard(c);
+                        built++;
+                    }
+                    c++;
+                }
+                if (c <= bgEnd) ScheduleNextChunk(c);
+            });
+        }
+        ScheduleNextChunk(bgStart);
+
         _hydrateEpisodesAction = () =>
         {
             int curIdx = epRow.FocusedIndex >= 0 ? epRow.FocusedIndex : featuredIdx;
