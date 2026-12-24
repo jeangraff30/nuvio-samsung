@@ -1,6 +1,7 @@
 using Nuvio.Tizen.Core.Localization;
 using Nuvio.Tizen.Core.Models;
 using Nuvio.Tizen.Core.Server;
+using Nuvio.Tizen.Core.Subtitles;
 using Nuvio.Tizen.Poc.Theme;
 using Nuvio.Tizen.Poc.UI.Player;
 using Tizen.NUI;
@@ -43,6 +44,8 @@ public sealed class SettingsView : View
     private bool _simklConfigured;
     private bool _animeSkipEnvClientConfigured;
     private LanServerStateSnapshot? _lanServerState;
+    private DebridKeys _debridKeys = new();
+    private bool _premiumizeAuthConfigured;
     private IReadOnlyList<(string Key, string Title, string Source)> _availableCatalogs = Array.Empty<(string, string, string)>();
     private bool _inSubPicker;
     private int _returnRowIndex;
@@ -59,6 +62,8 @@ public sealed class SettingsView : View
     public event Action? SimklConnectRequested;
     public event Action? SimklSyncRequested;
     public event Action? SimklDisconnectRequested;
+    public event Action<string>? DebridConnectRequested;
+    public event Action<string>? DebridDisconnectRequested;
 
     public SettingsView()
     {
@@ -235,7 +240,9 @@ public sealed class SettingsView : View
         bool animeSkipEnvClientConfigured = false,
         IReadOnlyList<(string Key, string Title, string Source)>? availableCatalogs = null,
         bool keepFocusIndex = false,
-        LanServerStateSnapshot? lanServerState = null)
+        LanServerStateSnapshot? lanServerState = null,
+        DebridKeys? debridKeys = null,
+        bool premiumizeAuthConfigured = false)
     {
         _settings = settings;
         _traktSession = traktSession;
@@ -244,6 +251,8 @@ public sealed class SettingsView : View
         _simklConfigured = simklConfigured;
         _animeSkipEnvClientConfigured = animeSkipEnvClientConfigured;
         if (lanServerState is not null) _lanServerState = lanServerState;
+        if (debridKeys is not null) _debridKeys = debridKeys;
+        _premiumizeAuthConfigured = premiumizeAuthConfigured;
         if (availableCatalogs is not null) _availableCatalogs = availableCatalogs;
         if (_inSubPicker)
         {
@@ -297,32 +306,45 @@ public sealed class SettingsView : View
                 });
         });
         AddPillRow(L.T("settings.addons_sources"), string.Empty, "puzzle", showChevron: true, () => OpenAddonsRequested?.Invoke());
-        AddPillRow(L.T("settings.audio_language"), FormatLang(_settings.PreferredAudioLanguage), "globe", showChevron: true, () =>
+        AddPillRow(L.T("settings.audio_language"), FormatAudioLang(_settings.PreferredAudioLanguage), "globe", showChevron: true, () =>
         {
+            var audioChoices = new List<PickerChoice>
+            {
+                new(L.T("settings.lang_original"), string.Empty, MediaLanguageCatalog.AudioOriginal),
+                new("Padrão da mídia", string.Empty, MediaLanguageCatalog.AudioDefault),
+                new("Idioma do sistema", string.Empty, MediaLanguageCatalog.AudioDevice)
+            };
+            foreach (var lang in MediaLanguageCatalog.AllLanguages)
+            {
+                audioChoices.Add(new PickerChoice(lang.DisplayName, string.Empty, lang.Code));
+            }
+            var curAudio = MediaLanguageCatalog.NormalizeStoredCode(_settings.PreferredAudioLanguage, isAudio: true);
             OpenSubPicker(
                 L.T("settings.audio_language"),
                 "globe",
-                _settings.PreferredAudioLanguage,
-                new[]
-                {
-                    new PickerChoice("Português (Brasil)", "Português (PT-BR)", "pt"),
-                    new PickerChoice("English (United States)", "English (EN)", "en"),
-                    new PickerChoice(L.T("settings.lang_original"), L.T("settings.lang_original_sub"), "orig")
-                },
+                curAudio,
+                audioChoices,
                 val => UpdateSettings(_settings with { PreferredAudioLanguage = val }));
         });
-        AddPillRow(L.T("settings.auto_subtitles"), _settings.PreferredSubtitleLanguage == "off" ? L.T("common.disabled") : FormatLang(_settings.PreferredSubtitleLanguage), "globe", showChevron: true, () =>
+        AddPillRow(L.T("settings.auto_subtitles"), FormatSubtitleLang(_settings.PreferredSubtitleLanguage), "globe", showChevron: true, () =>
         {
+            var subChoices = new List<PickerChoice>
+            {
+                new(L.T("common.disabled"), string.Empty, MediaLanguageCatalog.SubtitleOff),
+                new("Idioma do sistema", string.Empty, MediaLanguageCatalog.SubtitleDevice)
+            };
+            foreach (var lang in MediaLanguageCatalog.AllLanguages)
+            {
+                subChoices.Add(new PickerChoice(lang.DisplayName, string.Empty, lang.Code));
+            }
+            var curSub = string.Equals(_settings.PreferredSubtitleLanguage, MediaLanguageCatalog.SubtitleOff, StringComparison.OrdinalIgnoreCase)
+                ? MediaLanguageCatalog.SubtitleOff
+                : MediaLanguageCatalog.NormalizeStoredCode(_settings.PreferredSubtitleLanguage, isAudio: false);
             OpenSubPicker(
                 L.T("settings.auto_subtitles"),
                 "globe",
-                _settings.PreferredSubtitleLanguage,
-                new[]
-                {
-                    new PickerChoice("Português (Brasil)", "Português (PT-BR)", "pt"),
-                    new PickerChoice("English (United States)", "English (EN)", "en"),
-                    new PickerChoice(L.T("common.disabled"), L.T("settings.sub_off_desc"), "off")
-                },
+                curSub,
+                subChoices,
                 val => UpdateSettings(_settings with { PreferredSubtitleLanguage = val }));
         });
         AddPillRow(L.T("settings.tmdb_ptbr"), _settings.EnrichMetadataWithTmdbPtBr ? L.T("common.enabled") : L.T("common.disabled"), "globe", showChevron: false, () =>
@@ -525,6 +547,63 @@ public sealed class SettingsView : View
                 PreviewAmbientModeRequested?.Invoke());
         }
 
+        AddSectionLabel("DEBRID");
+        AddPillRow("Debrid direto", _settings.DebridEnabled ? L.T("common.enabled") : L.T("common.disabled"), "puzzle", showChevron: false, () =>
+            UpdateSettings(_settings with { DebridEnabled = !_settings.DebridEnabled }));
+
+        AddPillRow("Provedor preferido", FormatDebridProvider(_settings.PreferredDebridProvider), "puzzle", showChevron: true, () =>
+        {
+            OpenSubPicker(
+                "Provedor Debrid",
+                "puzzle",
+                _settings.PreferredDebridProvider,
+                new[]
+                {
+                    new PickerChoice("Automático", string.Empty, "auto"),
+                    new PickerChoice("TorBox", string.Empty, "torbox"),
+                    new PickerChoice("Real-Debrid", string.Empty, "realdebrid"),
+                    new PickerChoice("Premiumize", string.Empty, "premiumize")
+                },
+                val => UpdateSettings(_settings with { PreferredDebridProvider = val }));
+        });
+
+        AddPillRow("Pré-resolução instantânea", _settings.DebridPreResolveLimit <= 0 ? L.T("common.disabled") : $"{_settings.DebridPreResolveLimit} fontes", "sliders", showChevron: true, () =>
+        {
+            OpenSubPicker(
+                "Pré-resolução instantânea",
+                "sliders",
+                _settings.DebridPreResolveLimit.ToString(),
+                new[]
+                {
+                    new PickerChoice(L.T("common.disabled"), string.Empty, "0"),
+                    new PickerChoice("2 fontes", string.Empty, "2"),
+                    new PickerChoice("3 fontes", string.Empty, "3"),
+                    new PickerChoice("5 fontes", string.Empty, "5")
+                },
+                val => { if (int.TryParse(val, out int lim)) UpdateSettings(_settings with { DebridPreResolveLimit = lim }); });
+        });
+
+        bool hasTb = !string.IsNullOrWhiteSpace(_debridKeys.TorboxApiKey);
+        AddPillRow("TorBox", hasTb ? "Conectado (Desconectar)" : "Conectar via QR", "puzzle", showChevron: true, () =>
+        {
+            if (hasTb) DebridDisconnectRequested?.Invoke("torbox");
+            else DebridConnectRequested?.Invoke("torbox");
+        });
+
+        bool hasPm = !string.IsNullOrWhiteSpace(_debridKeys.PremiumizeApiKey);
+        AddPillRow("Premiumize", hasPm ? "Conectado (Desconectar)" : (_premiumizeAuthConfigured ? "Conectar via QR" : "Via conta Nuvio"), "puzzle", showChevron: true, () =>
+        {
+            if (hasPm) DebridDisconnectRequested?.Invoke("premiumize");
+            else DebridConnectRequested?.Invoke("premiumize");
+        });
+
+        bool hasRd = !string.IsNullOrWhiteSpace(_debridKeys.RealDebridApiKey);
+        AddPillRow("Real-Debrid", hasRd ? "Conectado (Desconectar)" : "Via conta Nuvio", "puzzle", showChevron: hasRd, () =>
+        {
+            if (hasRd) DebridDisconnectRequested?.Invoke("realdebrid");
+            else SetStatus("Real-Debrid sincroniza automaticamente pela Conta Nuvio.");
+        });
+
         AddSectionLabel(L.T("settings.section_system"));
         AddPillRow(L.T("settings.clear_cache"), string.Empty, "gear", showChevron: true, () => ClearCacheRequested?.Invoke());
         var lanBadge = _lanServerState is { IsRunning: true }
@@ -566,48 +645,59 @@ public sealed class SettingsView : View
             var choice = choices[i];
             bool isSelected = string.Equals(choice.Value, currentValue, StringComparison.OrdinalIgnoreCase);
             if (isSelected) selectedIdx = i;
+            bool isSingleLinePill = string.IsNullOrWhiteSpace(choice.Subtitle);
+
+            float cardH = isSingleLinePill ? 60f : 78f;
+            float holderH = isSingleLinePill ? 66f : 86f;
+            float radius = isSingleLinePill ? 30f : 20f;
 
             var holder = new View
             {
-                Size = new Size(940, 86),
+                Size = new Size(940, holderH),
                 BackgroundColor = Color.Transparent
             };
             var card = new NuvioFocusableCard(
-                width: 800f, height: 78f,
+                width: 800f, height: cardH,
                 normalBackground: NuvioUiComponents.SettingsPillNormalBg,
                 focusedBackground: Color.White,
                 focusRingColor: Color.Transparent,
-                cornerRadius: 20f, focusedScale: 1.035f, borderless: true, enableDepthShadow: false)
+                cornerRadius: radius, focusedScale: 1.03f, borderless: true, enableDepthShadow: false)
             {
-                Position = new Position(48, 4)
+                Position = new Position(48, (holderH - cardH) / 2f)
             };
             holder.Add(card);
 
             var titleLbl = new TextLabel
             {
-                Position = new Position(28, 11),
-                Size = new Size(668, 34),
+                Position = new Position(28, isSingleLinePill ? 0f : 11f),
+                Size = new Size(668, isSingleLinePill ? cardH : 34f),
                 Text = choice.Title,
                 FontFamily = NuvioThemeTokens.PrimaryFontFamily,
-                PixelSize = 27f,
+                PixelSize = isSingleLinePill ? 24f : 27f,
                 TextColor = Color.White,
-                VerticalAlignment = VerticalAlignment.Center
+                VerticalAlignment = VerticalAlignment.Center,
+                Ellipsis = true
             };
             NuvioUiComponents.ApplyFontWeight(titleLbl, "extraBold");
             card.Add(titleLbl);
 
-            var subLbl = new TextLabel
+            TextLabel? subLbl = null;
+            if (!isSingleLinePill)
             {
-                Position = new Position(28, 44),
-                Size = new Size(668, 26),
-                Text = choice.Subtitle,
-                FontFamily = NuvioThemeTokens.PrimaryFontFamily,
-                PixelSize = 19f,
-                TextColor = new Color(1f, 1f, 1f, 0.78f),
-                VerticalAlignment = VerticalAlignment.Center
-            };
-            NuvioUiComponents.ApplyFontWeight(subLbl, "bold");
-            card.Add(subLbl);
+                subLbl = new TextLabel
+                {
+                    Position = new Position(28, 44),
+                    Size = new Size(668, 26),
+                    Text = choice.Subtitle,
+                    FontFamily = NuvioThemeTokens.PrimaryFontFamily,
+                    PixelSize = 19f,
+                    TextColor = new Color(1f, 1f, 1f, 0.78f),
+                    VerticalAlignment = VerticalAlignment.Center,
+                    Ellipsis = true
+                };
+                NuvioUiComponents.ApplyFontWeight(subLbl, "bold");
+                card.Add(subLbl);
+            }
 
             TextLabel? checkLbl = null;
             if (isSelected)
@@ -615,10 +705,10 @@ public sealed class SettingsView : View
                 checkLbl = new TextLabel
                 {
                     Position = new Position(728, 0),
-                    Size = new Size(52, 78),
+                    Size = new Size(52, cardH),
                     Text = "✓",
                     FontFamily = NuvioThemeTokens.PrimaryFontFamily,
-                    PixelSize = 30f,
+                    PixelSize = 28f,
                     TextColor = Color.White,
                     HorizontalAlignment = HorizontalAlignment.Center,
                     VerticalAlignment = VerticalAlignment.Center
@@ -631,13 +721,13 @@ public sealed class SettingsView : View
             {
                 holder.RaiseToTop();
                 titleLbl.TextColor = NuvioThemeTokens.FromHex("#111113");
-                subLbl.TextColor = NuvioThemeTokens.FromHex("#48484A");
+                if (subLbl is not null) subLbl.TextColor = NuvioThemeTokens.FromHex("#48484A");
                 if (checkLbl is not null) checkLbl.TextColor = NuvioThemeTokens.FromHex("#111113");
             };
             card.FocusLost += (_, _) =>
             {
                 titleLbl.TextColor = Color.White;
-                subLbl.TextColor = new Color(1f, 1f, 1f, 0.78f);
+                if (subLbl is not null) subLbl.TextColor = new Color(1f, 1f, 1f, 0.78f);
                 if (checkLbl is not null) checkLbl.TextColor = Color.White;
             };
 
@@ -652,7 +742,7 @@ public sealed class SettingsView : View
             };
 
             _subPickerCards.Add(card);
-            _subPickerList.AddEntry(holder, 86f, card);
+            _subPickerList.AddEntry(holder, holderH, card);
         }
 
         for (int i = 0; i < _subPickerCards.Count; i++)
@@ -667,6 +757,7 @@ public sealed class SettingsView : View
         _subPickerContainer.Show();
         if (_subPickerCards.Count > 0)
         {
+            _subPickerList.ScrollToIndex(selectedIdx, animate: false);
             FocusManager.Instance.SetCurrentFocusView(_subPickerCards[selectedIdx]);
         }
     }
@@ -1004,11 +1095,18 @@ public sealed class SettingsView : View
         return path;
     }
 
-    private static string FormatLang(string code) => code switch
+    private static string FormatAudioLang(string code) =>
+        MediaLanguageCatalog.GetDisplayName(code, isAudio: true, originalLabel: L.T("settings.lang_original"), disabledLabel: L.T("common.disabled"));
+
+    private static string FormatSubtitleLang(string code) =>
+        MediaLanguageCatalog.GetDisplayName(code, isAudio: false, originalLabel: L.T("settings.lang_original"), disabledLabel: L.T("common.disabled"));
+
+    private static string FormatDebridProvider(string? provider) => (provider ?? string.Empty).Trim().ToLowerInvariant() switch
     {
-        "pt" => "Português (Brasil)",
-        "en" => "English (US)",
-        _ => "Original"
+        "torbox" => "TorBox",
+        "realdebrid" => "Real-Debrid",
+        "premiumize" => "Premiumize",
+        _ => "Automático"
     };
 
     private static string FormatSubColor(string hex) => hex switch

@@ -639,6 +639,9 @@ public sealed record AppUserSettings
     public bool AmbientModeEnabled { get; init; } = true;
     public int AmbientModeTimeoutMinutes { get; init; } = AmbientModeConstants.DefaultTimeoutMinutes;
     public List<string> AmbientModeCatalogKeys { get; init; } = new();
+    public bool DebridEnabled { get; init; } = true;
+    public string PreferredDebridProvider { get; init; } = "auto";
+    public int DebridPreResolveLimit { get; init; } = 2;
 }
 
 public sealed record TraktAuthSession
@@ -1131,6 +1134,8 @@ public sealed record AddonStreamItem
     public string? ClientResolveInfoHash { get; init; }
     public int? ClientResolveFileIdx { get; init; }
     public string? ClientResolveFilename { get; init; }
+    public bool? DebridCacheVerified { get; init; }
+    public string? DebridCacheProvider { get; init; }
     public List<ExternalSubtitleItem> Subtitles { get; init; } = new();
     public StreamCompatibilityReport Compatibility { get; init; } = new();
 

@@ -1595,7 +1595,10 @@ public sealed class TizenPlayerController : IDisposable
         _activeAudioLanguageForFallback = activeAudioLang;
         CancelSubtitleProbe();
 
-        var prefLang = _activeRequest?.PreferredSubtitleLanguage ?? "pt";
+        var rawPrefLang = _activeRequest?.PreferredSubtitleLanguage ?? "pt-br";
+        var prefLang = string.Equals(rawPrefLang, MediaLanguageCatalog.SubtitleDevice, StringComparison.OrdinalIgnoreCase)
+            ? System.Globalization.CultureInfo.CurrentUICulture.Name.ToLowerInvariant()
+            : rawPrefLang;
         if (prefLang.Equals("off", StringComparison.OrdinalIgnoreCase))
         {
             DisableSubtitles();
@@ -2493,8 +2496,13 @@ public sealed class TizenPlayerController : IDisposable
 
             _selectedAudioTrack = _audioTrackCount > 0 ? _player.AudioTrackInfo.Selected : -1;
 
-            var prefAudio = _activeRequest?.PreferredAudioLanguage;
-            if (_audioTrackCount > 1 && !string.IsNullOrWhiteSpace(prefAudio) && prefAudio != "orig")
+            var rawPrefAudio = _activeRequest?.PreferredAudioLanguage;
+            var prefAudio = string.Equals(rawPrefAudio, MediaLanguageCatalog.AudioDevice, StringComparison.OrdinalIgnoreCase)
+                ? System.Globalization.CultureInfo.CurrentUICulture.Name.ToLowerInvariant()
+                : rawPrefAudio;
+            if (_audioTrackCount > 1 && !string.IsNullOrWhiteSpace(prefAudio) &&
+                !string.Equals(prefAudio, MediaLanguageCatalog.AudioOriginal, StringComparison.OrdinalIgnoreCase) &&
+                !string.Equals(prefAudio, MediaLanguageCatalog.AudioDefault, StringComparison.OrdinalIgnoreCase))
             {
                 var match = _audioTracks.FirstOrDefault(t => TrackLanguageHelper.IsSameLanguageFamily(t.Language, prefAudio));
                 if (match is not null && match.Index != _selectedAudioTrack)

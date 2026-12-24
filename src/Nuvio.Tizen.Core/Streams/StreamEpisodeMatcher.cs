@@ -569,6 +569,18 @@ public static class StreamEpisodeMatcher
             availLabel = "✕ Offline";
             availColor = "#FF453A";
         }
+        else if (stream.DebridCacheVerified == true)
+        {
+            avail = StreamAvailabilityKind.Cached;
+            availLabel = "Em Cache";
+            availColor = "#30D158";
+        }
+        else if (stream.DebridCacheVerified == false)
+        {
+            avail = StreamAvailabilityKind.Uncached;
+            availLabel = "Debrid";
+            availColor = "#FFD60A";
+        }
         else if (UncachedHintRegex.IsMatch(text))
         {
             avail = StreamAvailabilityKind.Uncached;

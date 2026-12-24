@@ -814,6 +814,11 @@ public sealed partial class PocMainShell
                 _streamPopup.SetAddonStatuses(finalStatuses);
                 _streamPopup.BindStreams(ordered, episode?.Season, episode?.Episode);
             });
+
+            if (settings.DebridEnabled && hasDebrid && ordered.Count > 0)
+            {
+                _ = RunDebridCacheCheckAndPreResolveAsync(ordered, episode, settings, ct);
+            }
         }
         catch (OperationCanceledException)
         {
@@ -824,6 +829,95 @@ public sealed partial class PocMainShell
             HidePlayTransitionCurtain();
             UiThreadDispatcher.Post(() => _streamPopup.SetResolvingStatus($"Erro ao buscar fontes: {ex.Message}"));
         }
+    }
+
+    private async Task RunDebridCacheCheckAndPreResolveAsync(
+        IReadOnlyList<AddonStreamItem> streams,
+        EpisodeItem? episode,
+        AppUserSettings settings,
+        CancellationToken ct)
+    {
+        try
+        {
+            var keys = _store.Current.DebridKeys;
+            var working = streams.ToList();
+
+            // 1. Batch cache check (TorBox / Premiumize) for raw infoHash/magnet streams (Android LocalDebridAvailabilityService parity)
+            if (DirectDebridClient.SupportsBatchCacheCheck(keys, settings.PreferredDebridProvider))
+            {
+                var hashes = working
+                    .Where(s => !s.IsDirectHttp && s.HasTorrentReference && s.DebridCacheVerified is null)
+                    .Select(DirectDebridClient.ExtractNormalizedInfoHash)
+                    .Where(h => !string.IsNullOrWhiteSpace(h))
+                    .Select(h => h!)
+                    .Distinct(StringComparer.OrdinalIgnoreCase)
+                    .ToList();
+
+                if (hashes.Count > 0)
+                {
+                    var cachedMap = await _debrid.CheckCachedHashesAsync(hashes, keys, settings.PreferredDebridProvider, ct).ConfigureAwait(false);
+                    if (cachedMap is not null && !ct.IsCancellationRequested)
+                    {
+                        bool changed = false;
+                        for (int i = 0; i < working.Count; i++)
+                        {
+                            var st = working[i];
+                            if (st.IsDirectHttp || !st.HasTorrentReference) continue;
+                            var hash = DirectDebridClient.ExtractNormalizedInfoHash(st);
+                            if (string.IsNullOrWhiteSpace(hash)) continue;
+
+                            if (cachedMap.TryGetValue(hash!, out var hit))
+                            {
+                                working[i] = st with
+                                {
+                                    DebridCacheVerified = true,
+                                    DebridCacheProvider = hit.ProviderName,
+                                    VideoSize = st.VideoSize is > 0 ? st.VideoSize : hit.SizeBytes,
+                                    Filename = !string.IsNullOrWhiteSpace(st.Filename) ? st.Filename : hit.Name
+                                };
+                                changed = true;
+                            }
+                            else
+                            {
+                                working[i] = st with { DebridCacheVerified = false };
+                                changed = true;
+                            }
+                        }
+
+                        if (changed)
+                        {
+                            _currentStreams = working;
+                            UiThreadDispatcher.Post(() =>
+                            {
+                                if (!ct.IsCancellationRequested && _streamPopup.IsOpen)
+                                {
+                                    _streamPopup.BindStreams(working, episode?.Season, episode?.Episode, preserveFocus: true);
+                                }
+                            });
+                        }
+                    }
+                }
+            }
+
+            // 2. Instant playback background pre-resolution (Android DirectDebridStreamPreparer parity)
+            if (settings.DebridPreResolveLimit > 0 && !ct.IsCancellationRequested)
+            {
+                int prepared = await _debrid.PreResolveTopStreamsAsync(
+                    working,
+                    keys,
+                    settings.PreferredDebridProvider,
+                    settings.DebridPreResolveLimit,
+                    episode?.Season,
+                    episode?.Episode,
+                    ct).ConfigureAwait(false);
+                if (prepared > 0)
+                {
+                    NuvioDiagnosticsLog.Write("DEBRID", $"Pré-resolução instantânea pronta para {prepared} fonte(s)");
+                }
+            }
+        }
+        catch (OperationCanceledException) { }
+        catch { }
     }
 
     private async Task ResolveAndPlayStreamAsync(AddonStreamItem stream)
@@ -891,7 +985,9 @@ public sealed partial class PocMainShell
                     stream,
                     keys,
                     _currentEpisode?.Season,
-                    _currentEpisode?.Episode).ConfigureAwait(false);
+                    _currentEpisode?.Episode,
+                    preferredProvider: settings.PreferredDebridProvider,
+                    enabled: settings.DebridEnabled).ConfigureAwait(false);
 
                 if (!outcome.Success || string.IsNullOrWhiteSpace(outcome.Url))
                 {

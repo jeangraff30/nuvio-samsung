@@ -47,7 +47,113 @@ public sealed partial class PocMainShell
             !string.IsNullOrWhiteSpace(NuvioBuildConfig.AnimeSkipClientId),
             availableCatalogs,
             keepFocusIndex: preservePosition ?? (_activeScreen == ActiveScreen.Settings),
-            lanServerState: _lanServer.GetStateSnapshot());
+            lanServerState: _lanServer.GetStateSnapshot(),
+            debridKeys: st.DebridKeys,
+            premiumizeAuthConfigured: !string.IsNullOrWhiteSpace(NuvioBuildConfig.PremiumizeClientId));
+    }
+
+    private async Task StartDebridDeviceAuthFlowAsync(string providerId)
+    {
+        var norm = (providerId ?? string.Empty).Trim().ToLowerInvariant();
+        string displayName = norm == "torbox" ? "TorBox" : norm == "premiumize" ? "Premiumize" : (string.IsNullOrWhiteSpace(norm) ? "Debrid" : norm);
+
+        if (norm == "premiumize" && string.IsNullOrWhiteSpace(NuvioBuildConfig.PremiumizeClientId))
+        {
+            _settingsView.SetStatus("Configure NuvioPremiumizeClientId ou sincronize pela Conta Nuvio.");
+            return;
+        }
+
+        CancelTrackingAuthFlow();
+        var cts = new CancellationTokenSource();
+        _trackingAuthCts = cts;
+        var ct = cts.Token;
+
+        UiThreadDispatcher.Post(() => _trackingAuthModal.OpenLoading(displayName));
+        try
+        {
+            var session = await _debrid.StartDeviceAuthAsync(norm, NuvioBuildConfig.PremiumizeClientId, ct).ConfigureAwait(false);
+            if (session is null)
+            {
+                UiThreadDispatcher.Post(() =>
+                {
+                    _trackingAuthModal.Close(notifyCancel: false);
+                    _settingsView.SetStatus($"Falha ao iniciar pareamento com {displayName}.");
+                    FocusManager.Instance.SetCurrentFocusView(_settingsView.GetResumeFocusView() ?? _nuvioTopPill);
+                });
+                return;
+            }
+
+            UiThreadDispatcher.Post(() =>
+                _trackingAuthModal.ShowCode(displayName, session.FriendlyVerificationUrl, session.UserCode, session.VerificationUrl));
+
+            int intervalSec = Math.Max(3, session.IntervalSeconds);
+            var deadline = DateTimeOffset.UtcNow.AddMinutes(10);
+            while (!ct.IsCancellationRequested && DateTimeOffset.UtcNow < deadline)
+            {
+                await Task.Delay(TimeSpan.FromSeconds(intervalSec), ct).ConfigureAwait(false);
+                var poll = await _debrid.PollDeviceAuthAsync(norm, session.DeviceCode, NuvioBuildConfig.PremiumizeClientId, ct).ConfigureAwait(false);
+                if (poll.Status == DebridDeviceAuthPollStatus.Authorized && !string.IsNullOrWhiteSpace(poll.AccessToken))
+                {
+                    var token = poll.AccessToken!.Trim();
+                    _store.Update(s => s with
+                    {
+                        DebridKeys = norm == "torbox"
+                            ? s.DebridKeys with { TorboxApiKey = token }
+                            : s.DebridKeys with { PremiumizeApiKey = token }
+                    });
+                    _debrid.ClearResolvedCache();
+                    NuvioDiagnosticsLog.Write("DEBRID", $"{displayName} conectado via Device Code/QR.");
+                    UiThreadDispatcher.Post(() =>
+                    {
+                        _trackingAuthModal.Close(notifyCancel: false);
+                        RefreshAccountView();
+                        BindSettingsViewState(preservePosition: true);
+                        _settingsView.SetStatus($"{displayName} conectado com sucesso!");
+                        FocusManager.Instance.SetCurrentFocusView(_settingsView.GetResumeFocusView() ?? _nuvioTopPill);
+                    });
+                    return;
+                }
+                if (poll.Status is DebridDeviceAuthPollStatus.Expired or DebridDeviceAuthPollStatus.Failed)
+                {
+                    UiThreadDispatcher.Post(() =>
+                    {
+                        _trackingAuthModal.Close(notifyCancel: false);
+                        _settingsView.SetStatus($"{displayName}: {poll.ErrorMessage ?? "autorização expirada."}");
+                        FocusManager.Instance.SetCurrentFocusView(_settingsView.GetResumeFocusView() ?? _nuvioTopPill);
+                    });
+                    return;
+                }
+            }
+        }
+        catch (OperationCanceledException) { }
+        catch (Exception ex)
+        {
+            UiThreadDispatcher.Post(() =>
+            {
+                _trackingAuthModal.Close(notifyCancel: false);
+                _settingsView.SetStatus($"Erro {displayName}: {ex.Message}");
+                FocusManager.Instance.SetCurrentFocusView(_settingsView.GetResumeFocusView() ?? _nuvioTopPill);
+            });
+        }
+    }
+
+    private void DisconnectDebridProvider(string providerId)
+    {
+        var norm = (providerId ?? string.Empty).Trim().ToLowerInvariant();
+        _store.Update(s => s with
+        {
+            DebridKeys = norm switch
+            {
+                "torbox" => s.DebridKeys with { TorboxApiKey = string.Empty },
+                "premiumize" => s.DebridKeys with { PremiumizeApiKey = string.Empty },
+                "realdebrid" => s.DebridKeys with { RealDebridApiKey = string.Empty },
+                _ => s.DebridKeys
+            }
+        });
+        _debrid.ClearResolvedCache();
+        RefreshAccountView();
+        BindSettingsViewState(preservePosition: true);
+        _settingsView.SetStatus($"Provedor {norm} desconectado.");
     }
 
     private void CancelTrackingAuthFlow()

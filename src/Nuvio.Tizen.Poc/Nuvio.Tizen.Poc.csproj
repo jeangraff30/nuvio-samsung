@@ -34,6 +34,7 @@
       <_EscSimklClientId>$([System.String]::Copy('$(NuvioSimklClientId)').Replace('\', '\\').Replace('"', '\"'))</_EscSimklClientId>
       <_EscSimklClientSecret>$([System.String]::Copy('$(NuvioSimklClientSecret)').Replace('\', '\\').Replace('"', '\"'))</_EscSimklClientSecret>
       <_EscAnimeSkipClientId>$([System.String]::Copy('$(NuvioAnimeSkipClientId)').Replace('\', '\\').Replace('"', '\"'))</_EscAnimeSkipClientId>
+      <_EscPremiumizeClientId>$([System.String]::Copy('$(NuvioPremiumizeClientId)').Replace('\', '\\').Replace('"', '\"'))</_EscPremiumizeClientId>
     </PropertyGroup>
     <PropertyGroup>
       <_EscTvLoginUrl Condition="'$(_EscTvLoginUrl)' == ''">https://nuvio.tv/tv-login</_EscTvLoginUrl>
@@ -54,6 +55,7 @@
       <_BuildConfigLines Include="    public const string SimklClientId = &quot;$(_EscSimklClientId)&quot;%3B" />
       <_BuildConfigLines Include="    public const string SimklClientSecret = &quot;$(_EscSimklClientSecret)&quot;%3B" />
       <_BuildConfigLines Include="    public const string AnimeSkipClientId = &quot;$(_EscAnimeSkipClientId)&quot;%3B" />
+      <_BuildConfigLines Include="    public const string PremiumizeClientId = &quot;$(_EscPremiumizeClientId)&quot;%3B" />
       <_BuildConfigLines Include="}" />
     </ItemGroup>
     <WriteLinesToFile File="$(_BuildConfigFile)" Lines="@(_BuildConfigLines)" Overwrite="true" WriteOnlyWhenDifferent="true" />

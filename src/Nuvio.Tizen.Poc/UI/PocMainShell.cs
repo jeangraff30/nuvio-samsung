@@ -438,6 +438,8 @@ public sealed partial class PocMainShell : IDisposable
         _settingsView.SimklConnectRequested += () => _ = StartSimklAuthFlowAsync();
         _settingsView.SimklSyncRequested += () => _ = SyncSimklNowAsync(showToast: true);
         _settingsView.SimklDisconnectRequested += () => _ = DisconnectSimklAsync();
+        _settingsView.DebridConnectRequested += providerId => _ = StartDebridDeviceAuthFlowAsync(providerId);
+        _settingsView.DebridDisconnectRequested += DisconnectDebridProvider;
         _settingsView.ClearCacheRequested += () =>
         {
             var (files, bytes) = _imageCache.ClearCache();
