@@ -36,7 +36,6 @@ public sealed class DetailView : View
     private bool _isScrolledDown;
     private Animation? _modeTransitionAnim;
     private Animation? _entryFadeAnim;
-    private Animation? _heroFadeAnim;
     private IReadOnlyDictionary<string, WatchProgressEntry> _progressMap = new Dictionary<string, WatchProgressEntry>();
     private IReadOnlySet<string> _watchedEpisodeKeys = new HashSet<string>();
 
@@ -192,7 +191,6 @@ public sealed class DetailView : View
         _heroWatchedIcon = null;
         _isScrolledDown = false;
         _modeTransitionAnim?.Stop();
-        _heroFadeAnim?.Stop();
         _blurVeil.Opacity = 0f;
         _blurVeil.Hide();
         _loadingLabel.Hide();
@@ -433,38 +431,15 @@ public sealed class DetailView : View
         if (focusPrimary)
         {
             _isScrolledDown = false;
-            _blurVeil.Opacity = 0f;
+            _blurVeil.PositionY = NuvioThemeTokens.ViewportHeight;
+            _blurVeil.Opacity = 1f;
             _blurVeil.Hide();
             _heroLayer.Show();
-            if (animateHeroFadeIn)
-            {
-                try
-                {
-                    _heroFadeAnim?.Stop();
-                    _heroFadeAnim?.Dispose();
-                    _heroLayer.Opacity = 0f;
-                    _heroLayer.PositionY = 20f;
-                    _heroFadeAnim = new Animation(360)
-                    {
-                        DefaultAlphaFunction = new AlphaFunction(AlphaFunction.BuiltinFunctions.EaseInOutSine)
-                    };
-                    _heroFadeAnim.AnimateTo(_heroLayer, "Opacity", 1.0f);
-                    _heroFadeAnim.AnimateTo(_heroLayer, "PositionY", 0f);
-                    _heroFadeAnim.Play();
-                }
-                catch
-                {
-                    _heroLayer.Opacity = 1f;
-                    _heroLayer.PositionY = 0f;
-                }
-            }
-            else
-            {
-                _heroLayer.Opacity = 1f;
-                _heroLayer.PositionY = 0f;
-            }
-            _sectionsList.PositionY = 160f;
-            _sectionsList.Opacity = 0.01f;
+            _heroLayer.Opacity = 1f;
+            _heroLayer.PositionY = 0f;
+            _sectionsList.Show();
+            _sectionsList.Opacity = 1f;
+            _sectionsList.PositionY = NuvioThemeTokens.ViewportHeight;
             if (_primaryHeroPlayBtn is not null)
             {
                 FocusManager.Instance.SetCurrentFocusView(_primaryHeroPlayBtn);
@@ -472,13 +447,15 @@ public sealed class DetailView : View
         }
         else if (_isScrolledDown)
         {
+            _blurVeil.PositionY = 0f;
             _blurVeil.Opacity = 1f;
             _blurVeil.Show();
-            _heroLayer.PositionY = -180f;
-            _heroLayer.Opacity = 0f;
-            _heroLayer.Hide();
+            _heroLayer.PositionY = -NuvioThemeTokens.ViewportHeight;
+            _heroLayer.Opacity = 1f;
+            _heroLayer.Show();
             _sectionsList.PositionY = 0f;
             _sectionsList.Opacity = 1f;
+            _sectionsList.Show();
 
             if (restoreExactFocus)
             {
@@ -525,18 +502,19 @@ public sealed class DetailView : View
         if (_isScrolledDown == scrolledDown) return;
         _isScrolledDown = scrolledDown;
 
+        const float pageH = NuvioThemeTokens.ViewportHeight;
         try
         {
             if (_modeTransitionAnim is null)
             {
-                _modeTransitionAnim = new Animation(420)
+                // Silky cubic-bezier slide (0.22, 1.0, 0.36, 1.0) with ZERO fade between Stage 1 and Stage 2
+                _modeTransitionAnim = new Animation(460)
                 {
-                    DefaultAlphaFunction = new AlphaFunction(AlphaFunction.BuiltinFunctions.EaseInOutSine)
+                    DefaultAlphaFunction = new AlphaFunction(new Vector2(0.22f, 1.0f), new Vector2(0.36f, 1.0f))
                 };
                 _modeTransitionAnim.Finished += (_, _) =>
                 {
-                    if (_isScrolledDown) _heroLayer.Hide();
-                    else _blurVeil.Hide();
+                    if (!_isScrolledDown) _blurVeil.Hide();
                 };
             }
             else
@@ -545,53 +523,50 @@ public sealed class DetailView : View
                 _modeTransitionAnim.Clear();
             }
 
+            _heroLayer.Opacity = 1f;
+            _heroLayer.Show();
+            _sectionsList.Opacity = 1f;
+            _sectionsList.Show();
+            _blurVeil.Opacity = 1f;
+
             if (scrolledDown)
             {
                 if (!_blurVeil.Visibility)
                 {
-                    _blurVeil.Opacity = 0f;
+                    _blurVeil.PositionY = pageH;
                     _blurVeil.Show();
                 }
-                _sectionsList.Show();
-                _modeTransitionAnim.AnimateTo(_heroLayer, "Opacity", 0.0f, 0, 260);
-                _modeTransitionAnim.AnimateTo(_heroLayer, "PositionY", -180f, 0, 360);
-                _modeTransitionAnim.AnimateTo(_blurVeil, "Opacity", 1.0f, 0, 380);
-                _modeTransitionAnim.AnimateTo(_sectionsList, "Opacity", 1.0f, 70, 420);
-                _modeTransitionAnim.AnimateTo(_sectionsList, "PositionY", 0f, 40, 420);
+                _modeTransitionAnim.AnimateTo(_heroLayer, "PositionY", -pageH);
+                _modeTransitionAnim.AnimateTo(_blurVeil, "PositionY", 0f);
+                _modeTransitionAnim.AnimateTo(_sectionsList, "PositionY", 0f);
             }
             else
             {
-                _heroLayer.Show();
                 _sectionsList.ScrollToY(0f, animate: false);
-                _modeTransitionAnim.AnimateTo(_sectionsList, "Opacity", 0.01f, 0, 240);
-                _modeTransitionAnim.AnimateTo(_sectionsList, "PositionY", 160f, 0, 380);
-                _modeTransitionAnim.AnimateTo(_blurVeil, "Opacity", 0.0f, 0, 360);
-                _modeTransitionAnim.AnimateTo(_heroLayer, "Opacity", 1.0f, 80, 420);
-                _modeTransitionAnim.AnimateTo(_heroLayer, "PositionY", 0f, 40, 420);
+                _modeTransitionAnim.AnimateTo(_heroLayer, "PositionY", 0f);
+                _modeTransitionAnim.AnimateTo(_blurVeil, "PositionY", pageH);
+                _modeTransitionAnim.AnimateTo(_sectionsList, "PositionY", pageH);
             }
             _modeTransitionAnim.Play();
         }
         catch
         {
+            _heroLayer.Opacity = 1f;
+            _sectionsList.Opacity = 1f;
+            _blurVeil.Opacity = 1f;
             if (scrolledDown)
             {
-                _blurVeil.Opacity = 1f;
+                _blurVeil.PositionY = 0f;
                 _blurVeil.Show();
-                _heroLayer.Opacity = 0f;
-                _heroLayer.PositionY = -180f;
-                _heroLayer.Hide();
-                _sectionsList.Opacity = 1f;
+                _heroLayer.PositionY = -pageH;
                 _sectionsList.PositionY = 0f;
             }
             else
             {
-                _blurVeil.Opacity = 0f;
+                _blurVeil.PositionY = pageH;
                 _blurVeil.Hide();
-                _heroLayer.Show();
-                _heroLayer.Opacity = 1f;
                 _heroLayer.PositionY = 0f;
-                _sectionsList.Opacity = 0.01f;
-                _sectionsList.PositionY = 160f;
+                _sectionsList.PositionY = pageH;
             }
         }
     }

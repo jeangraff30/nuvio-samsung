@@ -19,7 +19,9 @@ public class NuvioFocusableCard : View
     private readonly Shadow? _restingShadow;
     private readonly Shadow? _focusedShadow;
     private Animation? _focusAnim;
+    private global::Tizen.NUI.Timer? _longPressTimer;
     private long _pressDownTicks;
+    private bool _longPressFired;
     private bool _isFocused;
 
     public string TagId { get; set; } = string.Empty;
@@ -103,7 +105,9 @@ public class NuvioFocusableCard : View
     private void OnFocusLost(object? sender, EventArgs e)
     {
         _isFocused = false;
+        CancelLongPressTimer();
         _pressDownTicks = 0;
+        _longPressFired = false;
         BackgroundColor = _normalBackground;
         if (_borderless)
         {
@@ -134,12 +138,26 @@ public class NuvioFocusableCard : View
             if (_pressDownTicks == 0)
             {
                 _pressDownTicks = Environment.TickCount64;
+                _longPressFired = false;
+
+                // Fire LongPressed WHILE the button is still held down (~500ms) so the context menu appears immediately
+                if (LongPressed is not null)
+                {
+                    StartLongPressTimer();
+                }
             }
             return true;
         }
 
         if (e.Key.State == Key.StateType.Up)
         {
+            CancelLongPressTimer();
+            if (_longPressFired)
+            {
+                _pressDownTicks = 0;
+                _longPressFired = false;
+                return true;
+            }
             if (_pressDownTicks == 0)
             {
                 return false;
@@ -148,7 +166,7 @@ public class NuvioFocusableCard : View
             long heldMs = Environment.TickCount64 - _pressDownTicks;
             _pressDownTicks = 0;
 
-            if (heldMs >= 600)
+            if (heldMs >= 500 && LongPressed is not null)
             {
                 LongPressed?.Invoke(this, EventArgs.Empty);
             }
@@ -160,6 +178,48 @@ public class NuvioFocusableCard : View
         }
 
         return false;
+    }
+
+    private void StartLongPressTimer()
+    {
+        CancelLongPressTimer();
+        try
+        {
+            var t = new global::Tizen.NUI.Timer(500u);
+            t.Tick += (_, _) =>
+            {
+                if (_pressDownTicks != 0 && !_longPressFired && _isFocused)
+                {
+                    _longPressFired = true;
+                    CancelLongPressTimer();
+                    LongPressed?.Invoke(this, EventArgs.Empty);
+                }
+                else
+                {
+                    CancelLongPressTimer();
+                }
+                return false;
+            };
+            _longPressTimer = t;
+            t.Start();
+        }
+        catch { }
+    }
+
+    private void CancelLongPressTimer()
+    {
+        var t = _longPressTimer;
+        _longPressTimer = null;
+        if (t is not null)
+        {
+            try { t.Stop(); t.Dispose(); } catch { }
+        }
+    }
+
+    protected override void Dispose(DisposeTypes type)
+    {
+        CancelLongPressTimer();
+        base.Dispose(type);
     }
 
     private void AnimateScale(float target)

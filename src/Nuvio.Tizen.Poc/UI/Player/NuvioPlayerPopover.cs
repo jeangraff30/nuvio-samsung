@@ -762,9 +762,9 @@ public sealed class NuvioPlayerPopover : View
             y += h + 6f;
         }
 
-        float contentH = Math.Max(72f, y + 10f);
+        float contentH = Math.Max(72f, y + 8f);
         float viewportH = Math.Min(MaxListHeight, contentH);
-        float cardH = 62f + viewportH + 16f;
+        float cardH = 62f + viewportH + 14f;
 
         _listTrack.SizeHeight = contentH;
         _listTrack.PositionY = 0f;
@@ -794,8 +794,8 @@ public sealed class NuvioPlayerPopover : View
 
     private NuvioFocusableCard CreateRowButton(PopoverEntry e, float y, float h, int idx, int totalCount)
     {
-        // Inset by 20px on both left and right so focusedScale (1.025x) NEVER clips the rounded oval ends!
-        float w = CardWidth - 40f;
+        // Concentric inset (16px) matching outer glass radius 46px (inner pill radius 29–34px + 16px) without clipping
+        float w = CardWidth - 32f;
         var card = new NuvioFocusableCard(
             width: w,
             height: h,
@@ -803,10 +803,10 @@ public sealed class NuvioPlayerPopover : View
             focusedBackground: Color.White,
             focusRingColor: Color.Transparent,
             cornerRadius: h / 2f,
-            focusedScale: 1.025f,
+            focusedScale: 1.02f,
             borderless: true)
         {
-            Position = new Position(20f, y)
+            Position = new Position(16f, y)
         };
 
         TextLabel? checkLbl = null;

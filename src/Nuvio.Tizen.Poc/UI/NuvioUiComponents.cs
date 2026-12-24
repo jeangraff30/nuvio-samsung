@@ -409,7 +409,8 @@ public static class NuvioUiComponents
     }
 
     // ── Universal Nuvio TV Page Background & Liquid Glass Menu/Popup System ──
-    public const float GlassPanelCornerRadius = 40f;
+    // Concentric outer corner radius matching inner pill radius (30–32px) + 14–16px inset padding
+    public const float GlassPanelCornerRadius = 46f;
     public const float GlassBlurRadius = 38f;
     public static readonly Color GlassPanelBackground = NuvioThemeTokens.FromHex("#1C1C1E", 0.78f);
     public static readonly Color SettingsPillNormalBg = new Color(1f, 1f, 1f, 0.14f);
@@ -649,31 +650,10 @@ public static class NuvioUiComponents
         return (box, width, ApplyFocus);
     }
 
-    private static string? _dolbyDoubleDSvgPath;
-
-    private static string EnsureDolbyDoubleDSvg()
-    {
-        if (!string.IsNullOrEmpty(_dolbyDoubleDSvgPath) && System.IO.File.Exists(_dolbyDoubleDSvgPath))
-        {
-            return _dolbyDoubleDSvgPath;
-        }
-        var path = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "nuvio_dolby_dd_mark.svg");
-        if (!System.IO.File.Exists(path))
-        {
-            const string svg =
-                "<svg xmlns='http://www.w3.org/2000/svg' width='22' height='14' viewBox='0 0 22 14'>" +
-                "<path d='M0 1 H5.4 C8.8 1 10.4 3.5 10.4 7 C10.4 10.5 8.8 13 5.4 13 H0 Z' fill='#FFFFFF'/>" +
-                "<path d='M22 1 H16.6 C13.2 1 11.6 3.5 11.6 7 C11.6 10.5 13.2 13 16.6 13 H22 Z' fill='#FFFFFF'/>" +
-                "</svg>";
-            System.IO.File.WriteAllText(path, svg);
-        }
-        _dolbyDoubleDSvgPath = path;
-        return path;
-    }
-
     /// <summary>
-    /// Creates a crisp two-line monochrome Nuvio-style Dolby mark (SVG Double-D + "Dolby" over "VISION" or "ATMOS"),
-    /// inverting cleanly between white (unfocused) and black (focused card) with zero missing-glyph risk.
+    /// Creates a crisp two-line monochrome Nuvio-style Dolby mark using pure native DALi GPU rounded
+    /// Double-D geometry + "Dolby" over "VISION" or "ATMOS" (zero SVG/temp-file dependency, razor-sharp at 4K),
+    /// inverting cleanly between white (unfocused) and black (focused card).
     /// </summary>
     public static (View Badge, float Width, Action<bool> SetCardFocused) CreateDolbyWordmarkBadge(
         string subtitle,
@@ -692,15 +672,25 @@ public static class NuvioUiComponents
         var normalColor = new Color(1f, 1f, 1f, 0.94f);
         var focusedColor = NuvioThemeTokens.FromHex("#111113");
 
-        var ddIcon = new ImageView
+        // Native GPU Double-D emblem: left D (flat left, curved right) + right mirrored D (curved left, flat right)
+        var leftD = new View
         {
-            Position = new Position(2, 2),
-            Size = new Size(19, 12),
-            ResourceUrl = EnsureDolbyDoubleDSvg(),
-            FittingMode = FittingModeType.ShrinkToFit,
-            Color = normalColor
+            Position = new Position(3, 2),
+            Size = new Size(8, 12),
+            BackgroundColor = normalColor,
+            CornerRadius = new Vector4(0f, 6f, 6f, 0f),
+            CornerRadiusPolicy = VisualTransformPolicyType.Absolute
         };
-        host.Add(ddIcon);
+        var rightD = new View
+        {
+            Position = new Position(12, 2),
+            Size = new Size(8, 12),
+            BackgroundColor = normalColor,
+            CornerRadius = new Vector4(6f, 0f, 0f, 6f),
+            CornerRadiusPolicy = VisualTransformPolicyType.Absolute
+        };
+        host.Add(leftD);
+        host.Add(rightD);
 
         var topLbl = new TextLabel
         {
@@ -733,7 +723,8 @@ public static class NuvioUiComponents
         void ApplyFocus(bool cardFocused)
         {
             var c = cardFocused ? focusedColor : normalColor;
-            ddIcon.Color = c;
+            leftD.BackgroundColor = c;
+            rightD.BackgroundColor = c;
             topLbl.TextColor = c;
             subLbl.TextColor = c;
         }

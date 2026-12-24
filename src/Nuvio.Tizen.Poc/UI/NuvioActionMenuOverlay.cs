@@ -21,6 +21,7 @@ public sealed class NuvioActionMenuOverlay : View
     private readonly TextLabel _titleLabel;
     private readonly View _buttonsHost;
     private readonly List<NuvioFocusableCard> _buttons = new();
+    private Animation? _menuAnim;
 
     public bool IsOpen => Visibility;
     public event Action? Closed;
@@ -34,8 +35,9 @@ public sealed class NuvioActionMenuOverlay : View
         _scrim = NuvioUiComponents.CreateGlassScrim(0.14f);
         Add(_scrim);
 
+        // Concentric glass capsule: inner pills have radius 32px + 14px padding -> outer radius 46px
         _card = NuvioUiComponents.CreateFrostedGlassPanel(
-            640f, 260f, 404f, 380f,
+            640f, 260f, 396f, 380f,
             cornerRadius: NuvioUiComponents.GlassPanelCornerRadius,
             pivotPoint: Position.PivotPointTopLeft);
         Add(_card);
@@ -47,7 +49,7 @@ public sealed class NuvioActionMenuOverlay : View
 
         _buttonsHost = new View
         {
-            Position = new Position(18, 18),
+            Position = new Position(14, 14),
             Size = new Size(368, 340),
             BackgroundColor = Color.Transparent
         };
@@ -66,12 +68,12 @@ public sealed class NuvioActionMenuOverlay : View
 
         ClearButtons();
 
-        const float menuW = 404f;
+        const float menuW = 396f;
         const float itemW = 368f;
         const float itemH = 64f;
         const float gap = 6f;
         float hostH = actions.Count * itemH + Math.Max(0, actions.Count - 1) * gap;
-        float totalH = 36f + hostH;
+        float totalH = 28f + hostH;
         _card.SizeHeight = totalH;
         _buttonsHost.SizeHeight = hostH;
 
@@ -147,22 +149,76 @@ public sealed class NuvioActionMenuOverlay : View
 
         Show();
         RaiseToTop();
-        UiAnimationHelper.FadeIn(_scrim, 150);
-        UiAnimationHelper.ScaleFadeIn(_card, 220);
+        PlayOpenAnimation();
         FocusManager.Instance.SetCurrentFocusView(_buttons[0]);
+    }
+
+    private void PlayOpenAnimation()
+    {
+        try
+        {
+            _menuAnim?.Stop();
+            _menuAnim?.Dispose();
+            _scrim.Opacity = 0f;
+            _card.Opacity = 0f;
+            _card.Scale = new Vector3(0.90f, 0.90f, 1f);
+
+            var anim = new Animation(280)
+            {
+                DefaultAlphaFunction = new AlphaFunction(AlphaFunction.BuiltinFunctions.EaseOutSine)
+            };
+            anim.AnimateTo(_scrim, "Opacity", 1f, 0, 220);
+            anim.AnimateTo(_card, "Opacity", 1f, 0, 220);
+            anim.AnimateTo(_card, "Scale", new Vector3(1f, 1f, 1f), 0, 280);
+            _menuAnim = anim;
+            anim.Play();
+        }
+        catch
+        {
+            _scrim.Opacity = 1f;
+            _card.Opacity = 1f;
+            _card.Scale = new Vector3(1f, 1f, 1f);
+        }
     }
 
     public void Close(bool notifyCaller = true)
     {
         if (!Visibility) return;
         foreach (var b in _buttons) b.Focusable = false;
-        Hide();
-        _scrim.Opacity = 1f;
-        _scrim.Show();
-        _card.Opacity = 1f;
-        _card.Scale = new Vector3(1f, 1f, 1f);
-        _card.Show();
-        if (notifyCaller) Closed?.Invoke();
+        try
+        {
+            _menuAnim?.Stop();
+            _menuAnim?.Dispose();
+            var anim = new Animation(150)
+            {
+                DefaultAlphaFunction = new AlphaFunction(AlphaFunction.BuiltinFunctions.EaseOutSine)
+            };
+            anim.AnimateTo(_scrim, "Opacity", 0f);
+            anim.AnimateTo(_card, "Opacity", 0f);
+            anim.AnimateTo(_card, "Scale", new Vector3(0.94f, 0.94f, 1f));
+            _menuAnim = anim;
+            anim.Finished += (_, _) =>
+            {
+                Hide();
+                _scrim.Opacity = 1f;
+                _scrim.Show();
+                _card.Opacity = 1f;
+                _card.Scale = new Vector3(1f, 1f, 1f);
+                _card.Show();
+                if (notifyCaller) Closed?.Invoke();
+            };
+            anim.Play();
+        }
+        catch
+        {
+            Hide();
+            _scrim.Opacity = 1f;
+            _scrim.Show();
+            _card.Opacity = 1f;
+            _card.Scale = new Vector3(1f, 1f, 1f);
+            _card.Show();
+            if (notifyCaller) Closed?.Invoke();
+        }
     }
 
     private void ClearButtons()

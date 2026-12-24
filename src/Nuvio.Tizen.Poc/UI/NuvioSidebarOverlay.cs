@@ -52,10 +52,10 @@ public sealed class NuvioSidebarOverlay : View
         _scrim = NuvioUiComponents.CreateGlassScrim(0.14f);
         Add(_scrim);
 
-        // Universal Nuvio TV Frosted Glass Capsule (#1C1C1E @ 0.78 + GPU blur 38 + ZERO outer border)
+        // Universal Nuvio TV Frosted Glass Capsule (concentric radius 48px matching 30–35px inner pills + 14–18px inset)
         _drawer = NuvioUiComponents.CreateFrostedGlassPanel(
             DrawerX, DrawerY, DrawerW, DrawerH,
-            cornerRadius: NuvioUiComponents.GlassPanelCornerRadius,
+            cornerRadius: 48f,
             pivotPoint: Position.PivotPointTopLeft,
             borderWidth: 0f);
         Add(_drawer);

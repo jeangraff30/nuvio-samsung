@@ -36,6 +36,7 @@ public sealed class NuvioStreamPopupOverlay : View
     private string _activeFilter = "all";
     private int _subtitlesCount;
     private View? _firstStreamFocusView;
+    private readonly List<NuvioFocusableCard> _streamRowCards = new();
 
     public static string BuildStreamFailureKey(AddonStreamItem stream)
     {
@@ -59,10 +60,10 @@ public sealed class NuvioStreamPopupOverlay : View
         _scrim = NuvioUiComponents.CreateGlassScrim(0.32f);
         Add(_scrim);
 
-        // Universal Liquid Glass Sheet matching NuvioSidebarOverlay (zero outer border, blur 38, radius 40)
+        // Universal Liquid Glass Sheet matching NuvioSidebarOverlay (concentric corner radius 44px)
         _sheet = NuvioUiComponents.CreateFrostedGlassPanel(
             340f, 116f, 1240f, 848f,
-            cornerRadius: NuvioUiComponents.GlassPanelCornerRadius,
+            cornerRadius: 44f,
             pivotPoint: Position.PivotPointCenter);
         Add(_sheet);
 
@@ -101,19 +102,18 @@ public sealed class NuvioStreamPopupOverlay : View
         };
         _sheet.Add(_summaryLabel);
 
-        // Top-right circular Close button
+        // Top-right circular Close button (borderless so it never changes shape on focus)
         _closeBtn = new NuvioFocusableCard(
             width: 52f,
             height: 52f,
             normalBackground: new Color(1f, 1f, 1f, 0.12f),
             focusedBackground: Color.White,
-            focusRingColor: Color.White,
+            focusRingColor: Color.Transparent,
             cornerRadius: 26f,
-            focusedScale: 1.08f)
+            focusedScale: 1.06f,
+            borderless: true)
         {
-            Position = new Position(1148, 36),
-            BorderlineWidth = 1f,
-            BorderlineColor = new Color(1f, 1f, 1f, 0.22f)
+            Position = new Position(1148, 36)
         };
         var closeLbl = new TextLabel
         {
@@ -146,10 +146,10 @@ public sealed class NuvioStreamPopupOverlay : View
             BackgroundColor = new Color(1f, 1f, 1f, 0.12f)
         });
 
-        // Scrollable Source Cards List
-        _list = new NuvioVerticalList(1152f, 550f, gap: 12f)
+        // Scrollable Source Cards List (generous horizontal room so focused pill NEVER clips corners)
+        _list = new NuvioVerticalList(1168f, 550f, gap: 6f)
         {
-            Position = new Position(44, 232)
+            Position = new Position(36, 232)
         };
         _sheet.Add(_list);
 
@@ -237,21 +237,35 @@ public sealed class NuvioStreamPopupOverlay : View
     public void SetResolvingStatus(string status)
     {
         _statusFooterLabel.Text = status;
-        _statusFooterLabel.TextColor = NuvioThemeTokens.AccentOcean;
+        _statusFooterLabel.TextColor = Color.White;
     }
 
-    public void BindStreams(IReadOnlyList<AddonStreamItem> streams, int? targetSeason = null, int? targetEpisode = null)
+    public void BindStreams(IReadOnlyList<AddonStreamItem> streams, int? targetSeason = null, int? targetEpisode = null, bool preserveFocus = false)
     {
+        int prevIndex = preserveFocus ? GetFocusedStreamRowIndex() : -1;
+        var prevFilter = preserveFocus ? _activeFilter : "all";
+
         _allStreams = streams;
         _targetSeason = targetSeason;
         _targetEpisode = targetEpisode;
-        _activeFilter = "all";
+        _activeFilter = prevFilter;
         _statusFooterLabel.TextColor = new Color(1f, 1f, 1f, 0.58f);
         _statusFooterLabel.Text = "OK Reproduzir  ·  ▲ ▼ Selecionar  ·  ◀ ▶ Filtrar  ·  Voltar Fechar";
 
         RebuildFilterPills();
-        RebuildStreamCards(focusFirst: true);
+        RebuildStreamCards(focusFirst: !preserveFocus, restoreRowIndex: prevIndex);
         RefreshSummaryLine();
+    }
+
+    private int GetFocusedStreamRowIndex()
+    {
+        var cur = FocusManager.Instance.GetCurrentFocusView();
+        if (cur is null) return -1;
+        for (int i = 0; i < _streamRowCards.Count; i++)
+        {
+            if (ReferenceEquals(_streamRowCards[i], cur)) return i;
+        }
+        return -1;
     }
 
     public void Close(bool notifyCaller = true)
@@ -364,13 +378,10 @@ public sealed class NuvioStreamPopupOverlay : View
                 height: 44f,
                 normalBackground: selected ? new Color(1f, 1f, 1f, 0.24f) : new Color(1f, 1f, 1f, 0.08f),
                 focusedBackground: Color.White,
-                focusRingColor: Color.White,
+                focusRingColor: Color.Transparent,
                 cornerRadius: 22f,
-                focusedScale: 1.04f)
-            {
-                BorderlineWidth = selected ? 1f : 0f,
-                BorderlineColor = new Color(1f, 1f, 1f, 0.30f)
-            };
+                focusedScale: 1.03f,
+                borderless: true);
             var lbl = new TextLabel
             {
                 Size = new Size(168, 44),
@@ -414,16 +425,17 @@ public sealed class NuvioStreamPopupOverlay : View
         }
     }
 
-    private void RebuildStreamCards(bool focusFirst)
+    private void RebuildStreamCards(bool focusFirst, int restoreRowIndex = -1)
     {
         _list.ClearEntries();
+        _streamRowCards.Clear();
         _firstStreamFocusView = null;
 
         var filtered = FilterStreams(_allStreams, _activeFilter);
         if (filtered.Count == 0)
         {
             _emptyOrLoadingLabel.Text = _allStreams.Count == 0
-                ? "Nenhuma fonte encontrada nos addons para este título.\nAdicione/verifique seus addons ou chaves Debrid em Conta."
+                ? "Nenhuma fonte encontrada nos addons para este título.\nAdicione/verifique seus addons ou chaves Debrid em Ajustes."
                 : "Nenhuma fonte corresponde a este filtro.";
             _emptyOrLoadingLabel.Show();
             _closeBtn.DownFocusableView = _filterRow.FirstItem ?? _closeBtn;
@@ -444,9 +456,10 @@ public sealed class NuvioStreamPopupOverlay : View
             var stream = filtered[i];
             var epEval = StreamEpisodeMatcher.EvaluateStream(stream, _targetSeason, _targetEpisode);
             bool isBestPick = i == 0 && stream.Compatibility.IsSafe && epEval.Kind != EpisodeMatchKind.Mismatch;
-            var card = CreateNuvioStreamRow(stream, isBestPick, epEval);
+            var (holder, card) = CreateNuvioStreamRow(stream, isBestPick, epEval);
             cards.Add(card);
-            _list.AddEntry(card, 118f, card);
+            _streamRowCards.Add(card);
+            _list.AddEntry(holder, 126f, card);
         }
 
         // Strict 4-way focus trap inside the popup so Left/Right/Down NEVER escape to Home behind the scrim
@@ -465,13 +478,17 @@ public sealed class NuvioStreamPopupOverlay : View
         _closeBtn.RightFocusableView = _closeBtn;
         _closeBtn.DownFocusableView = _filterRow.FirstItem ?? _firstStreamFocusView;
 
-        if (focusFirst)
+        if (restoreRowIndex >= 0 && restoreRowIndex < cards.Count)
+        {
+            FocusManager.Instance.SetCurrentFocusView(cards[restoreRowIndex]);
+        }
+        else if (focusFirst)
         {
             FocusManager.Instance.SetCurrentFocusView(_firstStreamFocusView);
         }
     }
 
-    private NuvioFocusableCard CreateNuvioStreamRow(AddonStreamItem stream, bool isBestPick, StreamEpisodeEvaluation epEval)
+    private (View Holder, NuvioFocusableCard Card) CreateNuvioStreamRow(AddonStreamItem stream, bool isBestPick, StreamEpisodeEvaluation epEval)
     {
         bool isFailed = IsStreamMarkedFailed(stream);
         var badges = StreamEpisodeMatcher.EvaluateDisplayBadges(stream, isFailed);
@@ -479,33 +496,44 @@ public sealed class NuvioStreamPopupOverlay : View
         bool isMismatch = epEval.Kind == EpisodeMatchKind.Mismatch;
         bool isAlertRow = isMismatch || isFailed;
 
-        const float cardW = 1152f;
-        const float cardH = 118f;
+        // Holder (1168x126) gives generous 16px horizontal + 5px vertical breathing room so focusedScale (1.014x) NEVER clips corners or distorts shape!
+        var holder = new View
+        {
+            Size = new Size(1168f, 126f),
+            BackgroundColor = Color.Transparent
+        };
+
+        const float cardW = 1136f;
+        const float cardH = 116f;
         var card = new NuvioFocusableCard(
             width: cardW,
             height: cardH,
-            normalBackground: isAlertRow ? NuvioThemeTokens.FromHex("#2C1A1A", 0.92f) : new Color(1f, 1f, 1f, 0.08f),
+            normalBackground: isAlertRow ? NuvioThemeTokens.FromHex("#2C1A1A", 0.86f) : new Color(1f, 1f, 1f, 0.08f),
             focusedBackground: NuvioThemeTokens.Accent,
             focusRingColor: Color.Transparent,
-            cornerRadius: NuvioUiComponents.CardCornerRadius,
-            focusedScale: 1.015f,
+            cornerRadius: 28f,
+            focusedScale: 1.014f,
             borderless: true,
-            enableDepthShadow: false);
+            enableDepthShadow: false)
+        {
+            Position = new Position(16f, 5f)
+        };
+        holder.Add(card);
 
         var focusInverters = new List<Action<bool>>();
 
-        // ── Linha 1: Nome limpo da mídia / release + selo de melhor escolha / alerta + tamanho & status à direita ──
+        // ── Linha 1: Nome limpo da mídia / release + selo de melhor escolha / alerta + tamanho & status minimalista ──
         var titlePrefix = isFailed
             ? "FALHOU  ·  "
             : (isBestPick && !isAlertRow
-                ? "★ MELHOR  ·  "
+                ? "★  "
                 : (isMismatch && _targetEpisode is > 0 ? $"OUTRO EP (pedido E{_targetEpisode.Value:00})  ·  " : string.Empty));
         var primaryLine = $"{titlePrefix}{parsed.CleanName}";
 
         var primaryLbl = new TextLabel
         {
-            Position = new Position(24, 12),
-            Size = new Size(810, 32),
+            Position = new Position(26, 12),
+            Size = new Size(804, 32),
             Text = primaryLine,
             FontFamily = NuvioThemeTokens.PrimaryFontFamily,
             PixelSize = 22f,
@@ -522,12 +550,12 @@ public sealed class NuvioStreamPopupOverlay : View
         {
             sizeLbl = new TextLabel
             {
-                Position = new Position(842, 13),
-                Size = new Size(118, 30),
+                Position = new Position(836, 13),
+                Size = new Size(116, 30),
                 Text = StreamMetadataParser.FormatBytes(parsed.FileSizeBytes.Value),
                 FontFamily = NuvioThemeTokens.PrimaryFontFamily,
                 PixelSize = 18f,
-                TextColor = new Color(1f, 1f, 1f, 0.86f),
+                TextColor = new Color(1f, 1f, 1f, 0.78f),
                 HorizontalAlignment = HorizontalAlignment.End,
                 VerticalAlignment = VerticalAlignment.Center
             };
@@ -535,18 +563,16 @@ public sealed class NuvioStreamPopupOverlay : View
             card.Add(sizeLbl);
         }
 
-        // Status à direita (Em Cache / Usenet / Online / Baixar / Offline / Ep. Errado)
+        // Status minimalista monocromático à direita (sem verdes chamativos; vermelho apenas para erro real)
         string rightText;
-        string rightHex;
+        bool isErrorPill = isFailed || isMismatch;
         if (isFailed)
         {
             rightText = "Offline";
-            rightHex = "#FF453A";
         }
         else if (isMismatch)
         {
             rightText = "Ep. Errado";
-            rightHex = "#FF453A";
         }
         else
         {
@@ -558,28 +584,28 @@ public sealed class NuvioStreamPopupOverlay : View
                 StreamEpisodeMatcher.StreamAvailabilityKind.Uncached => "Debrid",
                 _ => "P2P"
             };
-            rightHex = badges.AvailabilityColorHex;
         }
 
-        var rightColor = NuvioThemeTokens.FromHex(rightHex);
-        var rightBgNormal = NuvioThemeTokens.FromHex(rightHex, 0.18f);
+        var rightTextNormal = isErrorPill ? NuvioThemeTokens.Error : new Color(1f, 1f, 1f, 0.88f);
+        var rightBgNormal = isErrorPill ? NuvioThemeTokens.FromHex("#FF453A", 0.16f) : new Color(1f, 1f, 1f, 0.12f);
+        var rightBgFocused = isErrorPill ? NuvioThemeTokens.Error : NuvioThemeTokens.FromHex("#1C1C1E");
+        var rightTextFocused = isErrorPill ? Color.White : Color.White;
+
         var rightBadge = new View
         {
-            Position = new Position(974, 14),
-            Size = new Size(154, 34),
+            Position = new Position(966, 13),
+            Size = new Size(144, 32),
             BackgroundColor = rightBgNormal,
-            CornerRadius = NuvioThemeTokens.UniformRadius(17f),
-            CornerRadiusPolicy = VisualTransformPolicyType.Absolute,
-            BorderlineWidth = 1f,
-            BorderlineColor = rightColor
+            CornerRadius = NuvioThemeTokens.UniformRadius(16f),
+            CornerRadiusPolicy = VisualTransformPolicyType.Absolute
         };
         var rightLbl = new TextLabel
         {
-            Size = new Size(154, 34),
+            Size = new Size(144, 32),
             Text = rightText,
             FontFamily = NuvioThemeTokens.PrimaryFontFamily,
-            PixelSize = 15.5f,
-            TextColor = rightColor,
+            PixelSize = 15f,
+            TextColor = rightTextNormal,
             HorizontalAlignment = HorizontalAlignment.Center,
             VerticalAlignment = VerticalAlignment.Center
         };
@@ -587,11 +613,11 @@ public sealed class NuvioStreamPopupOverlay : View
         rightBadge.Add(rightLbl);
         card.Add(rightBadge);
 
-        // ── Linha 2: Símbolos técnicos limpos estilo Nuvio (4K, Dolby VISION, Dolby ATMOS, WEB-DL, HEVC, 5.1, PT-BR, CC, SDH) ──
-        float badgeX = 24f;
-        const float badgeY = 50f;
+        // ── Linha 2: Símbolos técnicos minimalistas monocromáticos (4K, Dolby VISION, Dolby ATMOS, WEB-DL, HEVC, 5.1, PT-BR, CC, SDH) ──
+        float badgeX = 26f;
+        const float badgeY = 49f;
         const float badgeGap = 8f;
-        const float maxBadgeRight = 1126f;
+        const float maxBadgeRight = 1110f;
 
         void TryAddSpecBadge(string text, bool filled = false, Color? accent = null)
         {
@@ -620,7 +646,7 @@ public sealed class NuvioStreamPopupOverlay : View
         var resTag = parsed.Resolution ?? DetectResolutionTag(stream);
         TryAddSpecBadge(resTag, filled: true);
 
-        // 2. Dolby Vision & HDR (exatamente como na foto!)
+        // 2. Dolby Vision & HDR
         if (parsed.HasDolbyVision) TryAddDolbyBadge("VISION");
         if (!string.IsNullOrWhiteSpace(parsed.HdrFormat)) TryAddSpecBadge(parsed.HdrFormat!);
 
@@ -637,26 +663,18 @@ public sealed class NuvioStreamPopupOverlay : View
         if (parsed.HasTenBit) TryAddSpecBadge("10-BIT");
         if (parsed.HasImax) TryAddSpecBadge("IMAX");
 
-        // 6. Idioma limpo (PT-BR, DUAL, LEG, EN)
+        // 6. Idioma limpo monocromático (PT-BR, DUAL, LEG, EN — sem verde chamativo)
         if (!string.IsNullOrWhiteSpace(parsed.LanguageTag))
         {
-            Color? langAccent = !string.IsNullOrWhiteSpace(badges.LanguageColorHex)
-                ? NuvioThemeTokens.FromHex(badges.LanguageColorHex)
-                : null;
-            TryAddSpecBadge(parsed.LanguageTag!, accent: langAccent);
+            TryAddSpecBadge(parsed.LanguageTag!);
         }
 
-        // 7. Episódio verificado / divergente
+        // 7. Episódio verificado (monocromático; só destaca vermelho em divergência real)
         if (!string.IsNullOrWhiteSpace(epEval.BadgeText))
         {
-            var epColorHex = epEval.Kind switch
-            {
-                EpisodeMatchKind.Match => "#30D158",
-                EpisodeMatchKind.Mismatch => "#FF453A",
-                _ => "#FFD60A"
-            };
+            Color? epAccent = epEval.Kind == EpisodeMatchKind.Mismatch ? NuvioThemeTokens.Error : null;
             var cleanEpBadge = epEval.BadgeText.Replace("✓ ", string.Empty).Replace("⚠ ", string.Empty).Replace("📦 ", string.Empty).Trim();
-            TryAddSpecBadge(cleanEpBadge, accent: NuvioThemeTokens.FromHex(epColorHex));
+            TryAddSpecBadge(cleanEpBadge, accent: epAccent);
         }
 
         // 8. CC / SDH
@@ -666,7 +684,8 @@ public sealed class NuvioStreamPopupOverlay : View
         // ── Linha 3: Origem organizada (Addon · Debrid · Grupo · Edição · Seeders · Legendas · Nome do arquivo) ──
         var metaParts = new List<string>();
         if (!string.IsNullOrWhiteSpace(stream.AddonName)) metaParts.Add(stream.AddonName);
-        if (!string.IsNullOrWhiteSpace(parsed.DebridService)) metaParts.Add(parsed.DebridService!);
+        if (!string.IsNullOrWhiteSpace(stream.DebridCacheProvider)) metaParts.Add(stream.DebridCacheProvider!);
+        else if (!string.IsNullOrWhiteSpace(parsed.DebridService)) metaParts.Add(parsed.DebridService!);
         if (!string.IsNullOrWhiteSpace(parsed.ReleaseGroup)) metaParts.Add(parsed.ReleaseGroup!);
         if (!string.IsNullOrWhiteSpace(parsed.Edition)) metaParts.Add(parsed.Edition!);
         if (parsed.Seeders is > 0) metaParts.Add($"{parsed.Seeders} seeds");
@@ -680,12 +699,12 @@ public sealed class NuvioStreamPopupOverlay : View
 
         var subLbl = new TextLabel
         {
-            Position = new Position(24, 84),
-            Size = new Size(1104, 24),
+            Position = new Position(26, 82),
+            Size = new Size(1084, 24),
             Text = string.Join("  ·  ", metaParts),
             FontFamily = NuvioThemeTokens.PrimaryFontFamily,
             PixelSize = 16.5f,
-            TextColor = new Color(1f, 1f, 1f, 0.68f),
+            TextColor = new Color(1f, 1f, 1f, 0.64f),
             VerticalAlignment = VerticalAlignment.Center,
             Ellipsis = true
         };
@@ -697,22 +716,22 @@ public sealed class NuvioStreamPopupOverlay : View
             primaryLbl.TextColor = NuvioThemeTokens.Primary;
             if (sizeLbl is not null) sizeLbl.TextColor = NuvioThemeTokens.FromHex("#2C2C2E");
             subLbl.TextColor = NuvioThemeTokens.FromHex("#48484A");
-            rightBadge.BackgroundColor = rightColor;
-            rightLbl.TextColor = NuvioThemeTokens.Primary;
+            rightBadge.BackgroundColor = rightBgFocused;
+            rightLbl.TextColor = rightTextFocused;
             foreach (var inv in focusInverters) inv(true);
         };
         card.FocusLost += (_, _) =>
         {
             primaryLbl.TextColor = isAlertRow ? NuvioThemeTokens.FromHex("#FF9F9A") : NuvioThemeTokens.TextPrimary;
-            if (sizeLbl is not null) sizeLbl.TextColor = new Color(1f, 1f, 1f, 0.86f);
-            subLbl.TextColor = new Color(1f, 1f, 1f, 0.68f);
+            if (sizeLbl is not null) sizeLbl.TextColor = new Color(1f, 1f, 1f, 0.78f);
+            subLbl.TextColor = new Color(1f, 1f, 1f, 0.64f);
             rightBadge.BackgroundColor = rightBgNormal;
-            rightLbl.TextColor = rightColor;
+            rightLbl.TextColor = rightTextNormal;
             foreach (var inv in focusInverters) inv(false);
         };
         card.Activated += (_, _) => StreamActivated?.Invoke(stream);
 
-        return card;
+        return (holder, card);
     }
 
     private List<AddonStreamItem> FilterStreams(IReadOnlyList<AddonStreamItem> streams, string filter)
