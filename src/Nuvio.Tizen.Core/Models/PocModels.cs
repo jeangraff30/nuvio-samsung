@@ -155,7 +155,7 @@ public sealed record RemoteKeyRecord
 
 public sealed record LanStatusResponse
 {
-    public string AppVersion { get; init; } = "0.1.0";
+    public string AppVersion { get; init; } = "0.1.1";
     public string TizenPlatformVersion { get; init; } = "Unknown";
     public string LanUrl { get; init; } = string.Empty;
     public string ProxyBaseUrl { get; init; } = string.Empty;

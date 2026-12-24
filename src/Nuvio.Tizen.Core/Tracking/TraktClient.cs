@@ -281,7 +281,7 @@ public sealed class TraktClient
         var body = new JsonObject
         {
             ["progress"] = clamped,
-            ["app_version"] = "0.1.0"
+            ["app_version"] = "0.1.1"
         };
 
         bool isSeries = contentType.Equals("series", StringComparison.OrdinalIgnoreCase) && season is > 0 && episode is > 0;

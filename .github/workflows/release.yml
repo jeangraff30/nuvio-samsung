@@ -14,10 +14,10 @@ on:
         type: boolean
         default: false
       release_tag:
-        description: "Release tag (e.g. v0.1.0, used when create_release is true)"
+        description: "Release tag (e.g. v0.1.1, used when create_release is true)"
         required: false
         type: string
-        default: "v0.1.0"
+        default: "v0.1.1"
 
 permissions:
   contents: write

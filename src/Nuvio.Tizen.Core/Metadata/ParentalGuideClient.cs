@@ -71,7 +71,7 @@ public sealed class ParentalGuideClient : IDisposable
         if (httpClient is null)
         {
             _http = new HttpClient { Timeout = TimeSpan.FromSeconds(4) };
-            _http.DefaultRequestHeaders.TryAddWithoutValidation("User-Agent", "NuvioTV-Tizen/0.1.0");
+            _http.DefaultRequestHeaders.TryAddWithoutValidation("User-Agent", "NuvioTV-Tizen/0.1.1");
             _ownsHttp = true;
         }
         else
