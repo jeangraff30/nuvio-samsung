@@ -141,6 +141,7 @@ internal sealed class Program : NUIApplication
         _lanServer?.Stop();
         _playerController?.OnAppPaused();
         _store?.Flush();
+        NuvioDiagnosticsLog.FlushFlightRecorderToDisk();
         base.OnPause();
     }
 
@@ -158,6 +159,7 @@ internal sealed class Program : NUIApplication
             _shell?.Dispose();
             _playerController?.Dispose();
             _store?.Flush();
+            NuvioDiagnosticsLog.FlushFlightRecorderToDisk();
             _lanServer?.Dispose();
             _proxy?.Dispose();
             _addons?.Dispose();

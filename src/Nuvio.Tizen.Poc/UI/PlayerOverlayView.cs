@@ -53,15 +53,9 @@ public sealed class PlayerOverlayView : View
     private readonly TextLabel _midSubtitleLabel;
     private readonly View _subtitleBox;
     private readonly TextLabel _subtitleLabel;
-    private readonly ImageView _libassImageView;
-    private ImageUrl? _activeLibassImageUrl;
-    private PixelData? _activeLibassPixelData;
-    private byte[] _libassPremulScratch = Array.Empty<byte>();
-    private bool _hasLibassVisible;
-    private float _libassBaseX;
-    private float _libassBaseY;
-    private float _libassBaseW;
-    private float _libassBaseH;
+    private readonly LibassBandSlotPair _libassBand0;
+    private readonly LibassBandSlotPair _libassBand1;
+    private bool _hasLoggedFirstLibassFrame;
     private SubtitleRenderFrame _activeSubtitleFrame = SubtitleRenderFrame.Empty;
     private SubtitleStyleConfig _subStyle = new(38, "#FFFFFF", 0.0f, false, true, "#000000", 1.0f, 6, false);
 
@@ -272,17 +266,9 @@ public sealed class PlayerOverlayView : View
         _emulatorBadge.Hide();
         Add(_emulatorBadge);
 
-        // ── 1. Subtitle Layers (libass native RGBA layer + fallback 3 zonas TextLabel Top/Middle/Bottom) ──
-        _libassImageView = new ImageView
-        {
-            Position = new Position(0, 0),
-            Size = new Size(0, 0),
-            BackgroundColor = Color.Transparent,
-            SynchronousLoading = true,
-            PreMultipliedAlpha = true
-        };
-        _libassImageView.Hide();
-        Add(_libassImageView);
+        // ── 1. Subtitle Layers (libass native premultiplied RGBA dual-band ping-pong double-buffered + fallback 3 zonas TextLabel) ──
+        _libassBand0 = new LibassBandSlotPair(this);
+        _libassBand1 = new LibassBandSlotPair(this);
 
         (_topSubtitleBox, _topSubtitleLabel) = CreateSubtitleZone(VerticalAlignment.Top);
         (_midSubtitleBox, _midSubtitleLabel) = CreateSubtitleZone(VerticalAlignment.Center);
@@ -2208,60 +2194,48 @@ public sealed class PlayerOverlayView : View
     private void OnLibassFrameRendered(LibassFrameResult frame)
     {
         if (!frame.Changed) return;
-        if (!frame.HasImage || frame.RgbaBytes is null || frame.ByteCount <= 0 || frame.Width <= 0 || frame.Height <= 0)
+        if (!frame.HasImage || (frame.Band0 is null && frame.Band1 is null))
         {
-            ClearLibassLayer();
+            _libassBand0.HideTransient();
+            _libassBand1.HideTransient();
             return;
         }
 
         try
         {
-            using var pb = new PixelBuffer((uint)frame.Width, (uint)frame.Height, PixelFormat.RGBA8888);
-            IntPtr dstPtr = pb.GetBuffer();
-            if (dstPtr == IntPtr.Zero)
-            {
-                ClearLibassLayer();
-                return;
-            }
-
-            // Converte straight RGBA do libass para premultiplied RGBA (RGB * A / 255).
-            // Na janela Wayland transparente sobre o vídeo (AVPlay), straight RGBA com
-            // PreMultipliedAlpha=false eleva o alpha ao quadrado (A*A), deixando placas com
-            // \fad, \blur e sombras borradas e meio transparentes.
-            if (_libassPremulScratch.Length < frame.ByteCount)
-            {
-                _libassPremulScratch = new byte[frame.ByteCount];
-            }
-            PremultiplyRgba(frame.RgbaBytes, _libassPremulScratch, frame.ByteCount);
-            System.Runtime.InteropServices.Marshal.Copy(_libassPremulScratch, 0, dstPtr, frame.ByteCount);
-            var nextPixelData = PixelBuffer.Convert(pb);
-            var nextImageUrl = nextPixelData.GenerateUrl();
-
             float scaleX = NuvioThemeTokens.ViewportWidth / Math.Max(1, frame.CanvasWidth);
             float scaleY = NuvioThemeTokens.ViewportHeight / Math.Max(1, frame.CanvasHeight);
 
-            _libassBaseX = MathF.Round(frame.X * scaleX);
-            _libassBaseY = MathF.Round(frame.Y * scaleY);
-            _libassBaseW = MathF.Round(frame.Width * scaleX);
-            _libassBaseH = MathF.Round(frame.Height * scaleY);
-            _hasLibassVisible = true;
-
-            _libassImageView.Size = new Size(_libassBaseW, _libassBaseH);
-            UpdateLibassPosition();
-            _libassImageView.ResourceUrl = nextImageUrl.ToString();
-            _libassImageView.Show();
-
-            if (_activeLibassImageUrl is null)
+            if (frame.Band0 is { } b0 && b0.ByteCount > 0 && b0.Width > 0 && b0.Height > 0)
             {
-                NuvioDiagnosticsLog.Write("SUB", $"libass frame exibido: {frame.Width}x{frame.Height} em ({frame.X},{frame.Y})");
+                if (!_libassBand0.Present(b0, scaleX, scaleY, ComputeLibassBandTargetY))
+                {
+                    _libassBand0.HideTransient();
+                }
+            }
+            else
+            {
+                _libassBand0.HideTransient();
             }
 
-            var prevUrl = _activeLibassImageUrl;
-            var prevData = _activeLibassPixelData;
-            _activeLibassImageUrl = nextImageUrl;
-            _activeLibassPixelData = nextPixelData;
-            try { prevUrl?.Dispose(); } catch { }
-            try { prevData?.Dispose(); } catch { }
+            if (frame.Band1 is { } b1 && b1.ByteCount > 0 && b1.Width > 0 && b1.Height > 0)
+            {
+                if (!_libassBand1.Present(b1, scaleX, scaleY, ComputeLibassBandTargetY))
+                {
+                    _libassBand1.HideTransient();
+                }
+            }
+            else
+            {
+                _libassBand1.HideTransient();
+            }
+
+            if (!_hasLoggedFirstLibassFrame && frame.Band0 is { } firstB0)
+            {
+                _hasLoggedFirstLibassFrame = true;
+                int bands = frame.Band1 is not null ? 2 : 1;
+                NuvioDiagnosticsLog.Write("SUB", $"libass frame exibido ({bands} banda(s), canvas={frame.CanvasWidth}x{frame.CanvasHeight}): {firstB0.Width}x{firstB0.Height} em ({firstB0.X},{firstB0.Y})");
+            }
         }
         catch (Exception ex)
         {
@@ -2270,65 +2244,207 @@ public sealed class PlayerOverlayView : View
         }
     }
 
-    private static void PremultiplyRgba(byte[] src, byte[] dst, int byteCount)
+    private float ComputeLibassBandTargetY(float baseY, float baseH)
     {
-        int limit = byteCount & ~3;
-        for (int i = 0; i < limit; i += 4)
+        bool shouldLiftForControls = _hudVisible || _trayTab != TrayTab.None;
+        float safeBottomY = _trayTab != TrayTab.None ? 616f : 748f;
+        if (shouldLiftForControls && baseY >= 560f && baseY + baseH > safeBottomY)
         {
-            byte a = src[i + 3];
-            if (a == 255)
-            {
-                dst[i] = src[i];
-                dst[i + 1] = src[i + 1];
-                dst[i + 2] = src[i + 2];
-                dst[i + 3] = 255;
-            }
-            else if (a == 0)
-            {
-                dst[i] = 0;
-                dst[i + 1] = 0;
-                dst[i + 2] = 0;
-                dst[i + 3] = 0;
-            }
-            else
-            {
-                dst[i] = (byte)((src[i] * a + 127) / 255);
-                dst[i + 1] = (byte)((src[i + 1] * a + 127) / 255);
-                dst[i + 2] = (byte)((src[i + 2] * a + 127) / 255);
-                dst[i + 3] = a;
-            }
+            return Math.Max(420f, safeBottomY - baseH);
         }
+        return baseY;
     }
 
     private void UpdateLibassPosition()
     {
-        if (!_hasLibassVisible) return;
-
-        float targetY = _libassBaseY;
-        bool shouldLiftForControls = _hudVisible || _trayTab != TrayTab.None;
-        if (shouldLiftForControls && _libassBaseY >= 560f)
-        {
-            float safeBottomY = _trayTab != TrayTab.None ? 616f : 748f;
-            if (_libassBaseY + _libassBaseH > safeBottomY)
-            {
-                targetY = Math.Max(420f, safeBottomY - _libassBaseH);
-            }
-        }
-
-        _libassImageView.Position = new Position(_libassBaseX, targetY);
+        _libassBand0.RefreshPosition(ComputeLibassBandTargetY);
+        _libassBand1.RefreshPosition(ComputeLibassBandTargetY);
     }
 
     private void ClearLibassLayer()
     {
-        _hasLibassVisible = false;
-        _libassImageView.ResourceUrl = string.Empty;
-        _libassImageView.Hide();
-        var prevUrl = _activeLibassImageUrl;
-        var prevData = _activeLibassPixelData;
-        _activeLibassImageUrl = null;
-        _activeLibassPixelData = null;
-        try { prevUrl?.Dispose(); } catch { }
-        try { prevData?.Dispose(); } catch { }
+        _hasLoggedFirstLibassFrame = false;
+        _libassBand0.ClearAndDisposeAll();
+        _libassBand1.ClearAndDisposeAll();
+    }
+
+    /// <summary>
+    /// Ping-pong double-buffered ImageView pair for flicker-free DALi GPU texture swaps at 24–30 FPS.
+    /// Keeps the current frame visible while staging the next PixelData on the inactive ImageView,
+    /// swaps atomically when ResourceReady, and defers PixelData disposal by 6 frames (~200ms)
+    /// so Samsung's triple-buffered Wayland/DALi render thread never reads a disposed texture.
+    /// </summary>
+    private sealed class LibassBandSlotPair
+    {
+        private const int RetireQueueDepth = 6;
+        private readonly ImageView[] _views = new ImageView[2];
+        private readonly ImageUrl?[] _urls = new ImageUrl?[2];
+        private readonly PixelData?[] _datas = new PixelData?[2];
+        private readonly Queue<(ImageUrl Url, PixelData Data)> _retireQueue = new();
+
+        private int _activeIndex = -1;
+        private int _pendingIndex = -1;
+        private int _swapGen;
+        private bool _isVisible;
+        private float _baseX;
+        private float _baseY;
+        private float _baseW;
+        private float _baseH;
+
+        public LibassBandSlotPair(View parent)
+        {
+            for (int i = 0; i < 2; i++)
+            {
+                int slotIdx = i;
+                var iv = new ImageView
+                {
+                    Position = new Position(0, 0),
+                    Size = new Size(0, 0),
+                    BackgroundColor = Color.Transparent,
+                    FittingMode = FittingModeType.ScaleToFill,
+                    SynchronousLoading = true,
+                    PreMultipliedAlpha = true
+                };
+                iv.Hide();
+                iv.ResourceReady += (_, _) => OnSlotResourceReady(slotIdx);
+                parent.Add(iv);
+                _views[i] = iv;
+            }
+        }
+
+        public bool Present(
+            LibassBandResult band,
+            float scaleX,
+            float scaleY,
+            Func<float, float, float> computeTargetY)
+        {
+            int expectedBytes = band.Width * band.Height * 4;
+            if (expectedBytes <= 0 || band.ByteCount < expectedBytes || band.RgbaBytes.Length < expectedBytes)
+            {
+                return false;
+            }
+
+            using var pb = new PixelBuffer((uint)band.Width, (uint)band.Height, PixelFormat.RGBA8888);
+            IntPtr dstPtr = pb.GetBuffer();
+            if (dstPtr == IntPtr.Zero) return false;
+
+            System.Runtime.InteropServices.Marshal.Copy(band.RgbaBytes, 0, dstPtr, expectedBytes);
+            var nextPixelData = PixelBuffer.Convert(pb);
+            var nextImageUrl = nextPixelData.GenerateUrl();
+
+            int stagingIdx = _activeIndex == 0 ? 1 : 0;
+            var stagingView = _views[stagingIdx];
+
+            // Retire previous texture owned by staging slot into 6-frame ring (never dispose immediately!)
+            if (_urls[stagingIdx] is { } oldUrl && _datas[stagingIdx] is { } oldData)
+            {
+                _retireQueue.Enqueue((oldUrl, oldData));
+            }
+            _urls[stagingIdx] = nextImageUrl;
+            _datas[stagingIdx] = nextPixelData;
+
+            _baseX = MathF.Round(band.X * scaleX);
+            _baseY = MathF.Round(band.Y * scaleY);
+            _baseW = MathF.Round(band.Width * scaleX);
+            _baseH = MathF.Round(band.Height * scaleY);
+            float targetY = computeTargetY(_baseY, _baseH);
+
+            // Posição e tamanho configurados ANTES do swap enquanto o slot ativo permanece 100% visível (Opacity=1).
+            // Mantém o slot staging no scene graph (Show + Opacity=0) para o DALi carregar a textura sem culling!
+            stagingView.Opacity = 0f;
+            stagingView.Position = new Position(_baseX, targetY);
+            stagingView.Size = new Size(_baseW, _baseH);
+            stagingView.Show();
+
+            int gen = ++_swapGen;
+            _isVisible = true;
+            _pendingIndex = stagingIdx;
+
+            stagingView.ResourceUrl = nextImageUrl.ToString();
+
+            if (_pendingIndex == stagingIdx && _swapGen == gen && stagingView.IsResourceReady())
+            {
+                CommitSwap(stagingIdx);
+            }
+
+            DrainRetireQueue(RetireQueueDepth);
+            return true;
+        }
+
+        private void OnSlotResourceReady(int slotIdx)
+        {
+            if (!_isVisible || _pendingIndex != slotIdx) return;
+            CommitSwap(slotIdx);
+        }
+
+        private void CommitSwap(int nextIdx)
+        {
+            int prevIdx = _activeIndex;
+            _pendingIndex = -1;
+            _activeIndex = nextIdx;
+            _views[nextIdx].Opacity = 1f;
+            _views[nextIdx].Show();
+            if (prevIdx >= 0 && prevIdx != nextIdx)
+            {
+                _views[prevIdx].Opacity = 0f;
+            }
+        }
+
+        public void RefreshPosition(Func<float, float, float> computeTargetY)
+        {
+            if (!_isVisible) return;
+            float targetY = computeTargetY(_baseY, _baseH);
+            if (_activeIndex >= 0)
+            {
+                _views[_activeIndex].Position = new Position(_baseX, targetY);
+            }
+            if (_pendingIndex >= 0 && _pendingIndex != _activeIndex)
+            {
+                _views[_pendingIndex].Position = new Position(_baseX, targetY);
+            }
+        }
+
+        public void HideTransient()
+        {
+            _swapGen++;
+            _pendingIndex = -1;
+            _isVisible = false;
+            _views[0].Opacity = 0f;
+            _views[1].Opacity = 0f;
+            _views[0].Hide();
+            _views[1].Hide();
+        }
+
+        public void ClearAndDisposeAll()
+        {
+            _swapGen++;
+            _pendingIndex = -1;
+            _activeIndex = -1;
+            _isVisible = false;
+            for (int i = 0; i < 2; i++)
+            {
+                _views[i].Opacity = 0f;
+                _views[i].ResourceUrl = string.Empty;
+                _views[i].Hide();
+                if (_urls[i] is { } u && _datas[i] is { } d)
+                {
+                    _retireQueue.Enqueue((u, d));
+                }
+                _urls[i] = null;
+                _datas[i] = null;
+            }
+            DrainRetireQueue(0);
+        }
+
+        private void DrainRetireQueue(int keepCount)
+        {
+            while (_retireQueue.Count > keepCount)
+            {
+                var (u, d) = _retireQueue.Dequeue();
+                try { u.Dispose(); } catch { }
+                try { d.Dispose(); } catch { }
+            }
+        }
     }
 
     private void ApplySubtitleStyle(SubtitleStyleConfig cfg)

@@ -210,15 +210,13 @@ public class NuvioFocusableCard : View
             var t = new global::Tizen.NUI.Timer(500u);
             t.Tick += (_, _) =>
             {
+                if (ReferenceEquals(_longPressTimer, t)) _longPressTimer = null;
+                // Nunca chamar t.Dispose() de dentro do próprio callback Tick (use-after-free no Dali::Timer)
+                UiThreadDispatcher.Post(() => { try { t.Dispose(); } catch { } });
                 if (_pressDownTicks != 0 && !_longPressFired && _isFocused)
                 {
                     _longPressFired = true;
-                    CancelLongPressTimer();
                     LongPressed?.Invoke(this, EventArgs.Empty);
-                }
-                else
-                {
-                    CancelLongPressTimer();
                 }
                 return false;
             };

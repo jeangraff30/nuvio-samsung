@@ -11,7 +11,8 @@ public sealed record MkvTrackInfo(
     string? CodecId,
     bool FlagDefault,
     bool FlagForced,
-    string? CodecPrivate = null)
+    string? CodecPrivate = null,
+    long TrackTypeValueOffset = -1)
 {
     public string BestLanguageTag =>
         !string.IsNullOrWhiteSpace(LanguageBcp47) ? LanguageBcp47! :
@@ -37,6 +38,24 @@ public sealed record MkvContainerMetadata(
     long AttachmentsOffset = -1)
 {
     public bool HasAssSubtitleTrack => SubtitleTracks.Any(t => t.IsAssOrSsa);
+
+    /// <summary>
+    /// Byte offsets (relative to start of MKV file) of the 1-byte TrackType value (0x11) for
+    /// each ASS/SSA subtitle track. Patching those single bytes to 0x20 (Matroska Control) in the
+    /// local proxy hides ASS tracks from Samsung's mmplayer without altering any file offsets.
+    /// </summary>
+    public IReadOnlyList<long> GetAssTrackTypePatchOffsets()
+    {
+        var offsets = new List<long>();
+        foreach (var t in SubtitleTracks)
+        {
+            if (t.IsAssOrSsa && t.TrackTypeValueOffset >= 0)
+            {
+                offsets.Add(t.TrackTypeValueOffset);
+            }
+        }
+        return offsets;
+    }
 }
 
 /// <summary>
@@ -435,6 +454,7 @@ public static class MkvTrackMetadataParser
     {
         int trackNumber = 0;
         int trackType = 0;
+        long trackTypeValueOffset = -1;
         bool flagDefault = true;
         bool flagForced = false;
         string language = "eng"; // Padrão da especificação Matroska quando ausente
@@ -465,6 +485,7 @@ public static class MkvTrackMetadataParser
                     break;
                 case IdTrackType:
                     trackType = (int)ReadUInt(data, pos, payloadLen);
+                    trackTypeValueOffset = payloadLen == 1 ? pos : -1;
                     break;
                 case IdFlagDefault:
                     flagDefault = ReadUInt(data, pos, payloadLen) != 0;
@@ -527,7 +548,8 @@ public static class MkvTrackMetadataParser
             CodecId: cleanCodecId,
             FlagDefault: flagDefault,
             FlagForced: flagForced,
-            CodecPrivate: codecPrivateText);
+            CodecPrivate: codecPrivateText,
+            TrackTypeValueOffset: trackTypeValueOffset);
     }
 
     internal static bool ReadElementHeader(byte[] data, int end, ref int pos, out uint id, out long size)

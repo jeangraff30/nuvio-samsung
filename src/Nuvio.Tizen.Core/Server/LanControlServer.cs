@@ -384,6 +384,21 @@ public sealed class LanControlServer : IDisposable
                 return;
             }
 
+            if (method == "GET" && path == "/api/logs/download")
+            {
+                var logText = NuvioDiagnosticsLog.BuildDownloadableLogText();
+                var fileName = $"nuvio-tv-logs-{DateTime.Now:yyyyMMdd-HHmmss}.txt";
+                await WriteResponseAsync(
+                    stream,
+                    200,
+                    "OK",
+                    "text/plain; charset=utf-8",
+                    logText,
+                    ct,
+                    extraHeaders: $"Content-Disposition: attachment; filename=\"{fileName}\"\r\n").ConfigureAwait(false);
+                return;
+            }
+
             if (method == "POST" && path == "/api/logs/clear")
             {
                 NuvioDiagnosticsLog.Clear();
@@ -670,13 +685,15 @@ public sealed class LanControlServer : IDisposable
         string reason,
         string contentType,
         string body,
-        CancellationToken ct)
+        CancellationToken ct,
+        string? extraHeaders = null)
     {
         var bodyBytes = Encoding.UTF8.GetBytes(body);
         var headerBytes = Encoding.ASCII.GetBytes(
             $"HTTP/1.1 {statusCode} {reason}\r\n" +
             $"Content-Type: {contentType}\r\n" +
             $"Content-Length: {bodyBytes.Length}\r\n" +
+            (extraHeaders ?? string.Empty) +
             "X-Content-Type-Options: nosniff\r\n" +
             "X-Frame-Options: DENY\r\n" +
             "Referrer-Policy: no-referrer\r\n" +
@@ -1028,7 +1045,7 @@ public sealed class LanControlServer : IDisposable
     .row { padding:2px 0; border-bottom:1px solid #171b24; }
     .ts { color:#6b7280; margin-right:8px; }
     .tag { display:inline-block; min-width:58px; font-weight:700; margin-right:8px; }
-    .t-IMG { color:#38bdf8; } .t-PLAYER { color:#34d399; } .t-HOME { color:#a78bfa; } .t-SYNC { color:#fbbf24; } .t-KEY { color:#f472b6; } .t-LAN { color:#fb7185; }
+    .t-IMG { color:#38bdf8; } .t-PLAYER { color:#34d399; } .t-SUB { color:#f59e0b; } .t-CRASH { color:#ef4444; } .t-MEM { color:#22d3ee; } .t-HOME { color:#a78bfa; } .t-SYNC { color:#fbbf24; } .t-KEY { color:#f472b6; } .t-LAN { color:#fb7185; }
     .hidden { display:none !important; }
   </style>
 </head>
@@ -1045,11 +1062,14 @@ public sealed class LanControlServer : IDisposable
     <header>
       <h1>Nuvio TV Logs</h1>
       <button class="active" onclick="setTag('', this)">ALL</button>
-      <button onclick="setTag('IMG', this)">IMG</button>
+      <button onclick="setTag('SUB', this)">SUB</button>
       <button onclick="setTag('PLAYER', this)">PLAYER</button>
+      <button onclick="setTag('CRASH', this)">CRASH</button>
+      <button onclick="setTag('IMG', this)">IMG</button>
       <button onclick="setTag('HOME', this)">HOME</button>
       <button onclick="setTag('SYNC', this)">SYNC</button>
       <button id="pauseBtn" onclick="togglePause()">Pausar</button>
+      <button onclick="downloadLogs()" style="background:#1d4ed8; color:#fff; border-color:#2563eb; font-weight:600;">Baixar Log (.txt)</button>
       <button class="danger" onclick="clearLogs()">Limpar</button>
       <span id="meta">Conectando...</span>
     </header>
@@ -1106,6 +1126,27 @@ public sealed class LanControlServer : IDisposable
       const r = await fetch('/api/logs/clear', { method: 'POST', headers: { 'X-Nuvio-Pin': pin } });
       if (r.status === 401 || r.status === 403 || r.status === 429) { lockLogs('Sessão expirada.'); return; }
       fetchLogs();
+    }
+    async function downloadLogs() {
+      if (!pin) return;
+      try {
+        const r = await fetch('/api/logs/download', { headers: { 'X-Nuvio-Pin': pin } });
+        if (r.status === 401 || r.status === 403 || r.status === 429) { lockLogs('Sessão expirada.'); return; }
+        if (!r.ok) return;
+        const text = await r.text();
+        const blob = new Blob([text], { type: 'text/plain;charset=utf-8' });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        const ts = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
+        a.href = url;
+        a.download = `nuvio-tv-logs-${ts}.txt`;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 3000);
+      } catch (e) {
+        document.getElementById('meta').textContent = 'Erro ao baixar log';
+      }
     }
     async function fetchLogs() {
       if (paused || !pin) return;

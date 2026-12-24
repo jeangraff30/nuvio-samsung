@@ -374,28 +374,25 @@ public sealed class PosterImageCache : IDisposable
     {
         // Use 0.01f instead of 0f so DALi's renderer NEVER culls texture decode/upload for zero-alpha ImageViews!
         target.Opacity = 0.01f;
-        bool faded = false;
-        global::Tizen.NUI.Timer? safetyTimer = null;
+        int fadedFlag = 0;
+        var weakTarget = new WeakReference<ImageView>(target);
         EventHandler<ImageView.ResourceReadyEventArgs>? onReady = null;
 
         void TriggerFade()
         {
-            if (faded) return;
-            faded = true;
-            try { if (onReady is not null) target.ResourceReady -= onReady; } catch { }
-            var t = safetyTimer;
-            safetyTimer = null;
-            if (t is not null) { try { t.Stop(); t.Dispose(); } catch { } }
+            if (Interlocked.Exchange(ref fadedFlag, 1) != 0) return;
+            if (!weakTarget.TryGetTarget(out var img)) return;
+            try { if (onReady is not null) img.ResourceReady -= onReady; } catch { }
             try
             {
-                if (target.GetParent() is not null)
+                if (img.GetParent() is not null)
                 {
-                    UiAnimationHelper.FadeIn(target, 240);
+                    UiAnimationHelper.FadeIn(img, 240);
                 }
             }
             catch
             {
-                try { target.Opacity = 1f; } catch { }
+                try { img.Opacity = 1f; } catch { }
             }
         }
 
@@ -409,21 +406,14 @@ public sealed class PosterImageCache : IDisposable
             return;
         }
 
-        // Safety fallback: if DALi already had the texture resident and skips firing ResourceReady, guarantee visibility
-        try
+        // Fallback leve sem Tizen.NUI.Timer nativo (evita use-after-free de Timer.Dispose() dentro de Tick no DALi)
+        _ = Task.Delay(320).ContinueWith(_ =>
         {
-            safetyTimer = new global::Tizen.NUI.Timer(320u);
-            safetyTimer.Tick += (_, _) =>
+            if (Volatile.Read(ref fadedFlag) == 0)
             {
-                TriggerFade();
-                return false;
-            };
-            safetyTimer.Start();
-        }
-        catch
-        {
-            TriggerFade();
-        }
+                UiThreadDispatcher.Post(TriggerFade);
+            }
+        }, TaskScheduler.Default);
     }
 
     private ImageSlotRect CaptureOriginalSlot(ImageView target)

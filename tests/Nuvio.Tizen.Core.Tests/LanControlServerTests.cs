@@ -206,4 +206,41 @@ public sealed class LanControlServerTests
         Assert.False(server.IsRunning);
         Assert.Equal(string.Empty, server.AccessPin);
     }
+
+    [Fact]
+    public async Task Download_Logs_Endpoint_Requires_Pin_And_Exports_Flight_Recorder()
+    {
+        var tmpDir = Path.Combine(Path.GetTempPath(), $"nuvio_diag_test_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tmpDir);
+        try
+        {
+            File.WriteAllText(Path.Combine(tmpDir, "flight_recorder.log"), "01:02:03.000 [SUB] previous session marker\n");
+            Nuvio.Tizen.Core.Diagnostics.NuvioDiagnosticsLog.InitializeCrashPersistence(tmpDir);
+            Nuvio.Tizen.Core.Diagnostics.NuvioDiagnosticsLog.Write("SUB", "current session libass marker");
+
+            using var server = new LanControlServer(
+                statusProvider: () => new LanStatusResponse { TizenPlatformVersion = "9.0" },
+                port: 0);
+            server.Start();
+            var localBase = $"http://127.0.0.1:{server.Port}";
+
+            using var unauthClient = new HttpClient();
+            var unauthResp = await unauthClient.GetAsync($"{localBase}/api/logs/download");
+            Assert.Equal(HttpStatusCode.Unauthorized, unauthResp.StatusCode);
+
+            using var authClient = new HttpClient();
+            authClient.DefaultRequestHeaders.Add("X-Nuvio-Pin", server.AccessPin);
+            var dlResp = await authClient.GetAsync($"{localBase}/api/logs/download");
+            Assert.Equal(HttpStatusCode.OK, dlResp.StatusCode);
+            Assert.Contains("attachment", dlResp.Content.Headers.ContentDisposition?.ToString() ?? string.Empty);
+
+            var body = await dlResp.Content.ReadAsStringAsync();
+            Assert.Contains("previous session marker", body);
+            Assert.Contains("current session libass marker", body);
+        }
+        finally
+        {
+            try { Directory.Delete(tmpDir, recursive: true); } catch { }
+        }
+    }
 }

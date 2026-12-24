@@ -1,3 +1,5 @@
+using System.Collections.Concurrent;
+using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Text;
 using Nuvio.Tizen.Core.Diagnostics;
@@ -5,31 +7,42 @@ using Tizen.Applications;
 
 namespace Nuvio.Tizen.Poc.Player;
 
-public readonly record struct LibassFrameResult(
-    bool Changed,
-    bool HasImage,
+public readonly record struct LibassBandResult(
     int X,
     int Y,
     int Width,
     int Height,
+    byte[] RgbaBytes,
+    int ByteCount);
+
+public readonly record struct LibassFrameResult(
+    bool Changed,
+    bool HasImage,
     int CanvasWidth,
     int CanvasHeight,
-    byte[]? RgbaBytes,
-    int ByteCount);
+    LibassBandResult? Band0,
+    LibassBandResult? Band1,
+    double RenderMs);
 
 /// <summary>
 /// Bridge P/Invoke para libnuvio_ass.so (libass + FreeType + HarfBuzz + FriBidi estáticos em ARMv7).
-/// Faz fallback silencioso para TextLabel caso a biblioteca nativa ainda não esteja empacotada no .tpk.
+/// Suporta composição Premultiplied RGBA direta em C, divisão em 2 bandas (topo + base) para aberturas de anime,
+/// fila lock-free para chunks MKV (nunca bloqueia o LocalStreamProxy) e redução dinâmica 1080p <-> 720p sob carga pesada.
 /// </summary>
 public sealed class LibassNativeRenderer : IDisposable
 {
     public const int DefaultCanvasWidth = 1920;
     public const int DefaultCanvasHeight = 1080;
+    public const int LightCanvasWidth = 1280;
+    public const int LightCanvasHeight = 720;
 
+    private const int BufferPoolSlots = 3;
     private const string NativeLib = "nuvio_ass";
     private const string NativeLibFileName = "libnuvio_ass.so";
     private static IntPtr _preloadedLibHandle = IntPtr.Zero;
     private static bool _resolverRegistered;
+
+    private readonly record struct PendingAssChunk(string RawText, long StartMs, long DurationMs, bool IsRawMkv);
 
     [DllImport(NativeLib, CallingConvention = CallingConvention.Cdecl)]
     private static extern int nuvio_ass_version();
@@ -41,16 +54,25 @@ public sealed class LibassNativeRenderer : IDisposable
     private static extern void nuvio_ass_destroy(IntPtr handle);
 
     [DllImport(NativeLib, CallingConvention = CallingConvention.Cdecl)]
+    private static extern int nuvio_ass_set_frame_size(IntPtr handle, int width, int height);
+
+    [DllImport(NativeLib, CallingConvention = CallingConvention.Cdecl)]
+    private static extern void nuvio_ass_set_storage_size(IntPtr handle, int videoW, int videoH);
+
+    [DllImport(NativeLib, CallingConvention = CallingConvention.Cdecl)]
     private static extern void nuvio_ass_set_default_font(
         IntPtr handle,
         [MarshalAs(UnmanagedType.LPStr)] string fontPath);
 
     [DllImport(NativeLib, CallingConvention = CallingConvention.Cdecl)]
-    private static extern void nuvio_ass_add_font(
+    private static extern int nuvio_ass_add_font(
         IntPtr handle,
         [MarshalAs(UnmanagedType.LPStr)] string name,
         byte[] data,
         int dataSize);
+
+    [DllImport(NativeLib, CallingConvention = CallingConvention.Cdecl)]
+    private static extern void nuvio_ass_commit_fonts(IntPtr handle);
 
     [DllImport(NativeLib, CallingConvention = CallingConvention.Cdecl)]
     private static extern void nuvio_ass_clear_track(IntPtr handle);
@@ -73,36 +95,51 @@ public sealed class LibassNativeRenderer : IDisposable
     private static extern void nuvio_ass_flush_events(IntPtr handle);
 
     [DllImport(NativeLib, CallingConvention = CallingConvention.Cdecl)]
-    private static extern int nuvio_ass_render(
+    private static extern int nuvio_ass_render_bands(
         IntPtr handle,
         long timeMs,
         out int outChanged,
-        out int outX,
-        out int outY,
-        out int outW,
-        out int outH);
+        out int outBandCount,
+        [Out] int[] outRects8);
 
     [DllImport(NativeLib, CallingConvention = CallingConvention.Cdecl)]
-    private static extern int nuvio_ass_copy_dirty_rgba(IntPtr handle, byte[] dst, int dstCapacity);
+    private static extern int nuvio_ass_copy_band_rgba(IntPtr handle, int bandIndex, byte[] dst, int dstCapacity);
 
     private readonly object _sync = new();
+    private readonly ConcurrentQueue<PendingAssChunk> _pendingChunks = new();
+    private readonly List<PendingAssChunk> _deferredChunks = new();
+    private long _deferredBytes;
+    private const int MaxDeferredChunks = 24_000;
+    private const long MaxDeferredBytes = 8L * 1024 * 1024;
+    private readonly byte[][] _band0Pool = new byte[BufferPoolSlots][];
+    private readonly byte[][] _band1Pool = new byte[BufferPoolSlots][];
+    private readonly int[] _rectsScratch = new int[8];
     private IntPtr _handle = IntPtr.Zero;
-    private byte[] _rgbaScratch = Array.Empty<byte>();
+    private int _bufferSlot;
     private int _liveReadOrder;
-    private bool _isLiveEmbeddedMode;
-    private bool _hasLoadedTrack;
+    private volatile bool _isLiveEmbeddedMode;
+    private volatile bool _hasLoadedTrack;
     private bool _disposed;
 
     public bool IsAvailable { get; private set; }
     public bool IsActiveTrackLoaded => IsAvailable && _hasLoadedTrack;
     public bool IsLiveEmbeddedMode => _isLiveEmbeddedMode;
-    public int CanvasWidth { get; }
-    public int CanvasHeight { get; }
+    public int MaxCanvasWidth { get; }
+    public int MaxCanvasHeight { get; }
+    public int CanvasWidth { get; private set; }
+    public int CanvasHeight { get; private set; }
 
     public LibassNativeRenderer(int canvasWidth = DefaultCanvasWidth, int canvasHeight = DefaultCanvasHeight)
     {
+        MaxCanvasWidth = canvasWidth;
+        MaxCanvasHeight = canvasHeight;
         CanvasWidth = canvasWidth;
         CanvasHeight = canvasHeight;
+        for (int i = 0; i < BufferPoolSlots; i++)
+        {
+            _band0Pool[i] = Array.Empty<byte>();
+            _band1Pool[i] = Array.Empty<byte>();
+        }
         TryInitialize();
     }
 
@@ -291,6 +328,10 @@ public sealed class LibassNativeRenderer : IDisposable
                 nuvio_ass_set_default_font(_handle, chosenDefault!);
                 NuvioDiagnosticsLog.Write("SUB", $"libass registrou {count} fonte(s) padrão (default={System.IO.Path.GetFileName(chosenDefault)})");
             }
+            else if (count > 0)
+            {
+                nuvio_ass_commit_fonts(_handle);
+            }
         }
         catch (Exception ex)
         {
@@ -312,8 +353,7 @@ public sealed class LibassNativeRenderer : IDisposable
             if (!info.Exists || info.Length == 0 || info.Length > 6 * 1024 * 1024) return false;
             var bytes = System.IO.File.ReadAllBytes(path);
             if (bytes.Length == 0) return false;
-            nuvio_ass_add_font(_handle, System.IO.Path.GetFileName(path), bytes, bytes.Length);
-            return true;
+            return nuvio_ass_add_font(_handle, System.IO.Path.GetFileName(path), bytes, bytes.Length) != 0;
         }
         catch
         {
@@ -340,10 +380,33 @@ public sealed class LibassNativeRenderer : IDisposable
                content.Contains("[V4 Styles]", StringComparison.OrdinalIgnoreCase);
     }
 
+    public bool SetActiveCanvasSize(int width, int height)
+    {
+        lock (_sync)
+        {
+            if (!IsAvailable || _handle == IntPtr.Zero) return false;
+            width = Math.Clamp(width, 320, MaxCanvasWidth);
+            height = Math.Clamp(height, 180, MaxCanvasHeight);
+            if (CanvasWidth == width && CanvasHeight == height) return true;
+            try
+            {
+                if (nuvio_ass_set_frame_size(_handle, width, height) != 0)
+                {
+                    CanvasWidth = width;
+                    CanvasHeight = height;
+                    return true;
+                }
+            }
+            catch { }
+            return false;
+        }
+    }
+
     public bool LoadExternalAssScript(string rawAssText)
     {
         lock (_sync)
         {
+            DrainPendingChunksUnsafe(discard: true);
             if (!IsAvailable || _handle == IntPtr.Zero || string.IsNullOrWhiteSpace(rawAssText))
             {
                 return false;
@@ -351,6 +414,7 @@ public sealed class LibassNativeRenderer : IDisposable
 
             try
             {
+                ResetCanvasToDefaultUnsafe();
                 var bytes = Encoding.UTF8.GetBytes(rawAssText);
                 int ok = nuvio_ass_load_full_script(_handle, bytes, bytes.Length);
                 _hasLoadedTrack = ok != 0;
@@ -372,6 +436,7 @@ public sealed class LibassNativeRenderer : IDisposable
     {
         lock (_sync)
         {
+            DrainPendingChunksUnsafe(discard: true);
             if (!IsAvailable || _handle == IntPtr.Zero || string.IsNullOrWhiteSpace(codecPrivate))
             {
                 return false;
@@ -379,6 +444,7 @@ public sealed class LibassNativeRenderer : IDisposable
 
             try
             {
+                ResetCanvasToDefaultUnsafe();
                 var bytes = Encoding.UTF8.GetBytes(codecPrivate);
                 int ok = nuvio_ass_load_header(_handle, bytes, bytes.Length);
                 _hasLoadedTrack = ok != 0;
@@ -399,7 +465,21 @@ public sealed class LibassNativeRenderer : IDisposable
 
     private readonly HashSet<string> _loadedEmbeddedFontKeys = new(StringComparer.OrdinalIgnoreCase);
 
-    public bool AddEmbeddedFont(string fileName, byte[] fontBytes)
+    public void SetVideoStorageSize(int videoWidth, int videoHeight)
+    {
+        if (videoWidth < 2 || videoHeight < 2) return;
+        lock (_sync)
+        {
+            if (!IsAvailable || _handle == IntPtr.Zero) return;
+            try
+            {
+                nuvio_ass_set_storage_size(_handle, videoWidth, videoHeight);
+            }
+            catch { }
+        }
+    }
+
+    public bool AddEmbeddedFont(string fileName, byte[] fontBytes, bool commitImmediately = false)
     {
         if (string.IsNullOrWhiteSpace(fileName) || fontBytes is null || fontBytes.Length == 0 || fontBytes.Length > 8 * 1024 * 1024)
         {
@@ -416,8 +496,12 @@ public sealed class LibassNativeRenderer : IDisposable
             }
             try
             {
-                nuvio_ass_add_font(_handle, fileName.Trim(), fontBytes, fontBytes.Length);
-                return true;
+                bool ok = nuvio_ass_add_font(_handle, fileName.Trim(), fontBytes, fontBytes.Length) != 0;
+                if (ok && commitImmediately)
+                {
+                    nuvio_ass_commit_fonts(_handle);
+                }
+                return ok;
             }
             catch
             {
@@ -426,61 +510,46 @@ public sealed class LibassNativeRenderer : IDisposable
         }
     }
 
-    public void ProcessRawMkvAssChunk(string rawMkvChunk, long startMs, long durationMs)
+    public void CommitFonts()
     {
         lock (_sync)
         {
-            if (!IsAvailable || _handle == IntPtr.Zero || !_hasLoadedTrack || !_isLiveEmbeddedMode)
-            {
-                return;
-            }
-            if (string.IsNullOrWhiteSpace(rawMkvChunk)) return;
-
+            if (!IsAvailable || _handle == IntPtr.Zero) return;
             try
             {
-                var bytes = Encoding.UTF8.GetBytes(rawMkvChunk);
-                nuvio_ass_process_chunk(_handle, bytes, bytes.Length, Math.Max(0, startMs), durationMs > 0 ? durationMs : 4000);
+                nuvio_ass_commit_fonts(_handle);
             }
-            catch
-            {
-                // Ignora chunk malformado sem interromper reprodução
-            }
+            catch { }
         }
+    }
+
+    /// <summary>
+    /// Enfileira chunk MKV S_TEXT/ASS sem lock (O(1)) para nunca travar o LocalStreamProxy
+    /// durante aberturas de anime pesadas; o worker drena imediatamente antes de renderizar.
+    /// </summary>
+    public void ProcessRawMkvAssChunk(string rawMkvChunk, long startMs, long durationMs)
+    {
+        if (!IsAvailable || !_hasLoadedTrack || !_isLiveEmbeddedMode || string.IsNullOrWhiteSpace(rawMkvChunk))
+        {
+            return;
+        }
+        _pendingChunks.Enqueue(new PendingAssChunk(rawMkvChunk, Math.Max(0, startMs), durationMs > 0 ? durationMs : 4000, IsRawMkv: true));
     }
 
     public void ProcessLiveSubtitleChunk(string rawText, long startMs, long durationMs)
     {
-        lock (_sync)
+        if (!IsAvailable || !_hasLoadedTrack || !_isLiveEmbeddedMode || string.IsNullOrWhiteSpace(rawText))
         {
-            if (!IsAvailable || _handle == IntPtr.Zero || !_hasLoadedTrack || !_isLiveEmbeddedMode)
-            {
-                return;
-            }
-            if (string.IsNullOrWhiteSpace(rawText)) return;
-
-            try
-            {
-                // Formato MKV S_TEXT/ASS: ReadOrder,Layer,Style,Name,MarginL,MarginR,MarginV,Effect,Text (8 vírgulas)
-                // Se o SubtitleUpdated da Samsung entregar apenas o texto (ou com tags {...} sem os 8 campos),
-                // encapsulamos no estilo Default do CodecPrivate carregado.
-                string chunk = LooksLikeMkvAssChunk(rawText)
-                    ? rawText
-                    : $"{++_liveReadOrder},0,Default,,0,0,0,,{rawText.Replace("\r\n", "\\N").Replace("\n", "\\N")}";
-
-                var bytes = Encoding.UTF8.GetBytes(chunk);
-                nuvio_ass_process_chunk(_handle, bytes, bytes.Length, Math.Max(0, startMs), durationMs > 0 ? durationMs : 4000);
-            }
-            catch
-            {
-                // Ignora chunk malformado sem interromper reprodução
-            }
+            return;
         }
+        _pendingChunks.Enqueue(new PendingAssChunk(rawText, Math.Max(0, startMs), durationMs > 0 ? durationMs : 4000, IsRawMkv: false));
     }
 
     public void FlushLiveEvents()
     {
         lock (_sync)
         {
+            DrainPendingChunksUnsafe(discard: true);
             if (!IsAvailable || _handle == IntPtr.Zero || !_hasLoadedTrack || !_isLiveEmbeddedMode)
             {
                 return;
@@ -497,6 +566,7 @@ public sealed class LibassNativeRenderer : IDisposable
     {
         lock (_sync)
         {
+            DrainPendingChunksUnsafe(discard: true);
             _hasLoadedTrack = false;
             _isLiveEmbeddedMode = false;
             _liveReadOrder = 0;
@@ -504,8 +574,127 @@ public sealed class LibassNativeRenderer : IDisposable
             try
             {
                 nuvio_ass_clear_track(_handle);
+                ResetCanvasToDefaultUnsafe();
             }
             catch { }
+            ReleaseScratchPoolsUnsafe();
+        }
+    }
+
+    private void ReleaseScratchPoolsUnsafe()
+    {
+        for (int i = 0; i < BufferPoolSlots; i++)
+        {
+            _band0Pool[i] = Array.Empty<byte>();
+            _band1Pool[i] = Array.Empty<byte>();
+        }
+    }
+
+    private void ResetCanvasToDefaultUnsafe()
+    {
+        if (CanvasWidth == MaxCanvasWidth && CanvasHeight == MaxCanvasHeight) return;
+        try
+        {
+            if (nuvio_ass_set_frame_size(_handle, MaxCanvasWidth, MaxCanvasHeight) != 0)
+            {
+                CanvasWidth = MaxCanvasWidth;
+                CanvasHeight = MaxCanvasHeight;
+            }
+        }
+        catch { }
+    }
+
+    private void DrainPendingChunksUnsafe(bool discard, long currentTimeMs = -1)
+    {
+        if (discard)
+        {
+            while (_pendingChunks.TryDequeue(out _)) { }
+            _deferredChunks.Clear();
+            _deferredBytes = 0;
+            return;
+        }
+
+        if (!IsAvailable || _handle == IntPtr.Zero || !_hasLoadedTrack || !_isLiveEmbeddedMode)
+        {
+            while (_pendingChunks.TryDequeue(out _)) { }
+            _deferredChunks.Clear();
+            _deferredBytes = 0;
+            return;
+        }
+
+        long expireBeforeMs = currentTimeMs > 5000 ? currentTimeMs - 5000 : -1;
+        long deferAfterMs = currentTimeMs >= 0 ? currentTimeMs + 12_000 : long.MaxValue;
+        int fedThisFrame = 0;
+        const int maxChunksPerFrame = 1024;
+
+        void FeedOne(PendingAssChunk pending)
+        {
+            try
+            {
+                string chunk = pending.IsRawMkv || LooksLikeMkvAssChunk(pending.RawText)
+                    ? pending.RawText
+                    : $"{++_liveReadOrder},0,Default,,0,0,0,,{pending.RawText.Replace("\r\n", "\\N").Replace("\n", "\\N")}";
+                var bytes = Encoding.UTF8.GetBytes(chunk);
+                nuvio_ass_process_chunk(_handle, bytes, bytes.Length, pending.StartMs, pending.DurationMs);
+            }
+            catch
+            {
+                // Ignora chunk malformado sem interromper reprodução
+            }
+        }
+
+        // 1. Alimenta chunks diferidos que agora entraram na janela ativa
+        if (_deferredChunks.Count > 0)
+        {
+            int writeIdx = 0;
+            long nextDeferredBytes = 0;
+            for (int i = 0; i < _deferredChunks.Count; i++)
+            {
+                var d = _deferredChunks[i];
+                if (expireBeforeMs >= 0 && d.StartMs + d.DurationMs < expireBeforeMs)
+                {
+                    continue;
+                }
+                if (d.StartMs <= deferAfterMs && fedThisFrame < maxChunksPerFrame)
+                {
+                    FeedOne(d);
+                    fedThisFrame++;
+                }
+                else
+                {
+                    _deferredChunks[writeIdx++] = d;
+                    nextDeferredBytes += d.RawText.Length * 2L + 48L;
+                }
+            }
+            if (writeIdx < _deferredChunks.Count)
+            {
+                _deferredChunks.RemoveRange(writeIdx, _deferredChunks.Count - writeIdx);
+            }
+            _deferredBytes = nextDeferredBytes;
+        }
+
+        // 2. Drena fila lock-free do demuxer MKV: preserva até 24.000 eventos / 8 MB em janela
+        // para que aberturas letra-por-letra (ex.: Blue Box OP2) nunca percam caracteres do meio/direita!
+        int dequeued = 0;
+        while (dequeued < 4096 && _pendingChunks.TryDequeue(out var pending))
+        {
+            dequeued++;
+            if (expireBeforeMs >= 0 && pending.StartMs + pending.DurationMs < expireBeforeMs)
+            {
+                continue;
+            }
+            if (pending.StartMs > deferAfterMs || fedThisFrame >= maxChunksPerFrame)
+            {
+                long estBytes = pending.RawText.Length * 2L + 48L;
+                if (_deferredChunks.Count < MaxDeferredChunks && _deferredBytes + estBytes <= MaxDeferredBytes)
+                {
+                    _deferredChunks.Add(pending);
+                    _deferredBytes += estBytes;
+                }
+                continue;
+            }
+            FeedOne(pending);
+            fedThisFrame++;
         }
     }
 
@@ -520,44 +709,68 @@ public sealed class LibassNativeRenderer : IDisposable
 
             try
             {
-                int hasImg = nuvio_ass_render(
+                long startTicks = Stopwatch.GetTimestamp();
+                long clampedTimeMs = Math.Max(0, timeMs);
+                DrainPendingChunksUnsafe(discard: false, currentTimeMs: clampedTimeMs);
+
+                int hasImg = nuvio_ass_render_bands(
                     _handle,
-                    Math.Max(0, timeMs),
+                    clampedTimeMs,
                     out int changed,
-                    out int x,
-                    out int y,
-                    out int w,
-                    out int h);
+                    out int bandCount,
+                    _rectsScratch);
+
+                double renderMs = (Stopwatch.GetTimestamp() - startTicks) * 1000.0 / Stopwatch.Frequency;
 
                 if (changed == 0)
                 {
-                    return new LibassFrameResult(false, hasImg != 0, x, y, w, h, CanvasWidth, CanvasHeight, null, 0);
+                    return new LibassFrameResult(false, hasImg != 0, CanvasWidth, CanvasHeight, null, null, renderMs);
                 }
 
-                if (hasImg == 0 || w <= 0 || h <= 0)
+                if (hasImg == 0 || bandCount <= 0)
                 {
-                    return new LibassFrameResult(true, false, 0, 0, 0, 0, CanvasWidth, CanvasHeight, null, 0);
+                    return new LibassFrameResult(true, false, CanvasWidth, CanvasHeight, null, null, renderMs);
                 }
 
-                int needed = w * h * 4;
-                if (_rgbaScratch.Length < needed)
+                int slot = _bufferSlot;
+                _bufferSlot = (_bufferSlot + 1) % BufferPoolSlots;
+
+                LibassBandResult? band0 = CopyBandUnsafe(0, _rectsScratch[0], _rectsScratch[1], _rectsScratch[2], _rectsScratch[3], _band0Pool, slot);
+                LibassBandResult? band1 = bandCount > 1
+                    ? CopyBandUnsafe(1, _rectsScratch[4], _rectsScratch[5], _rectsScratch[6], _rectsScratch[7], _band1Pool, slot)
+                    : null;
+
+                if (band0 is null && band1 is null)
                 {
-                    _rgbaScratch = new byte[needed];
+                    return new LibassFrameResult(true, false, CanvasWidth, CanvasHeight, null, null, renderMs);
                 }
 
-                int copied = nuvio_ass_copy_dirty_rgba(_handle, _rgbaScratch, _rgbaScratch.Length);
-                if (copied <= 0)
-                {
-                    return new LibassFrameResult(true, false, 0, 0, 0, 0, CanvasWidth, CanvasHeight, null, 0);
-                }
-
-                return new LibassFrameResult(true, true, x, y, w, h, CanvasWidth, CanvasHeight, _rgbaScratch, copied);
+                double totalMs = (Stopwatch.GetTimestamp() - startTicks) * 1000.0 / Stopwatch.Frequency;
+                return new LibassFrameResult(true, true, CanvasWidth, CanvasHeight, band0, band1, totalMs);
             }
             catch
             {
                 return default;
             }
         }
+    }
+
+    private LibassBandResult? CopyBandUnsafe(int bandIndex, int x, int y, int w, int h, byte[][] pool, int slot)
+    {
+        if (w <= 0 || h <= 0) return null;
+        int needed = w * h * 4;
+        if (needed <= 0) return null;
+
+        var buf = pool[slot];
+        if (buf.Length < needed)
+        {
+            buf = new byte[needed];
+            pool[slot] = buf;
+        }
+
+        int copied = nuvio_ass_copy_band_rgba(_handle, bandIndex, buf, buf.Length);
+        if (copied <= 0) return null;
+        return new LibassBandResult(x, y, w, h, buf, copied);
     }
 
     private static bool LooksLikeMkvAssChunk(string text)
@@ -586,6 +799,7 @@ public sealed class LibassNativeRenderer : IDisposable
         _disposed = true;
         lock (_sync)
         {
+            DrainPendingChunksUnsafe(discard: true);
             if (_handle != IntPtr.Zero)
             {
                 try { nuvio_ass_destroy(_handle); } catch { }
@@ -593,7 +807,11 @@ public sealed class LibassNativeRenderer : IDisposable
             }
             IsAvailable = false;
             _hasLoadedTrack = false;
-            _rgbaScratch = Array.Empty<byte>();
+            for (int i = 0; i < BufferPoolSlots; i++)
+            {
+                _band0Pool[i] = Array.Empty<byte>();
+                _band1Pool[i] = Array.Empty<byte>();
+            }
         }
     }
 }

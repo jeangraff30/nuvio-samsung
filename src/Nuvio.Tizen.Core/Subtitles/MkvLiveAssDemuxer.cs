@@ -21,9 +21,10 @@ public sealed class MkvLiveAssDemuxer
     private const uint IdBlock = 0xA1;
     private const uint IdBlockDuration = 0x9B;
     private const uint IdSimpleBlock = 0xA3;
+    private const byte EbmlVoidId = 0xEC;
 
-    private const int MaxCarryBytes = 65_536;
-    private const int MaxAssElementBytes = 49_152;
+    private const int MaxCarryBytes = 262_144;
+    private const int MaxAssElementBytes = 1_048_576;
 
     private enum ParseState
     {
@@ -35,6 +36,8 @@ public sealed class MkvLiveAssDemuxer
     private readonly HashSet<int> _assTracks;
     private readonly double _ticksToMs;
     private readonly Action<MkvAssBlock> _onBlock;
+    private readonly bool _maskAssBlocksForPlayer;
+    private long _maskedBlockCount;
 
     private ParseState _state = ParseState.SeekingCluster;
     private long _expectedByteOffset = -1;
@@ -44,14 +47,18 @@ public sealed class MkvLiveAssDemuxer
     private byte[] _carry = Array.Empty<byte>();
     private int _carryLen;
 
+    public long MaskedBlockCount => Interlocked.Read(ref _maskedBlockCount);
+
     public MkvLiveAssDemuxer(
         IEnumerable<int> assTrackNumbers,
         long timestampScaleNs,
-        Action<MkvAssBlock> onBlock)
+        Action<MkvAssBlock> onBlock,
+        bool maskAssBlocksForPlayer = false)
     {
         _assTracks = new HashSet<int>(assTrackNumbers);
         _ticksToMs = (timestampScaleNs > 0 ? timestampScaleNs : 1_000_000L) / 1_000_000.0;
         _onBlock = onBlock;
+        _maskAssBlocksForPlayer = maskAssBlocksForPlayer;
     }
 
     public void Feed(long streamByteOffset, byte[] buffer, int offset, int count)
@@ -124,7 +131,11 @@ public sealed class MkvLiveAssDemuxer
                 baseOffset = chunkStartOffset - offset;
             }
 
-            ProcessBuffer(workBuf, ref workPos, workEnd, baseOffset);
+            int origOffset = offset;
+            int origCount = count;
+            long origChunkStart = chunkStartOffset;
+
+            ProcessBuffer(workBuf, ref workPos, workEnd, baseOffset, buffer, origOffset, origCount, origChunkStart);
 
             int leftover = workEnd - workPos;
             if (leftover > 0)
@@ -156,8 +167,34 @@ public sealed class MkvLiveAssDemuxer
         _carryLen = 0;
     }
 
-    private void ProcessBuffer(byte[] data, ref int pos, int end, long baseOffset)
+    private void ProcessBuffer(
+        byte[] data,
+        ref int pos,
+        int end,
+        long baseOffset,
+        byte[] callerBuf,
+        int callerOffset,
+        int callerCount,
+        long callerFileStart)
     {
+        void TryMaskElementInCallerBuffer(int elemStartInData)
+        {
+            if (!_maskAssBlocksForPlayer) return;
+            long elemFileOffset = baseOffset + elemStartInData;
+            if (elemFileOffset >= callerFileStart && elemFileOffset < callerFileStart + callerCount)
+            {
+                int idx = callerOffset + (int)(elemFileOffset - callerFileStart);
+                byte idByte = callerBuf[idx];
+                if (idByte == 0xA0 || idByte == 0xA3)
+                {
+                    // Substitui 1 único byte (BlockGroup 0xA0 ou SimpleBlock 0xA3 -> EBML Void 0xEC):
+                    // preserva 100% do tamanho VINT, offsets de Cluster/Cues e faixas de vídeo/áudio,
+                    // impedindo o mmplayer/media-server da Samsung de travar com 200+ blocos ASS/s de karaokê!
+                    callerBuf[idx] = EbmlVoidId;
+                    Interlocked.Increment(ref _maskedBlockCount);
+                }
+            }
+        }
         while (pos < end)
         {
             if (_skipRemaining > 0)
@@ -276,7 +313,10 @@ public sealed class MkvLiveAssDemuxer
                     pos = elemStart;
                     return; // Aguarda completar o BlockGroup no próximo chunk
                 }
-                ParseBlockGroup(data, pos, pos + (int)elemSize);
+                if (ParseBlockGroup(data, pos, pos + (int)elemSize))
+                {
+                    TryMaskElementInCallerBuffer(elemStart);
+                }
                 pos += (int)elemSize;
                 continue;
             }
@@ -310,7 +350,10 @@ public sealed class MkvLiveAssDemuxer
                     pos = elemStart;
                     return;
                 }
-                ParseBlockPayload(data, pos, pos + (int)elemSize, durationMs: 4000);
+                if (ParseBlockPayload(data, pos, pos + (int)elemSize, durationMs: 4000))
+                {
+                    TryMaskElementInCallerBuffer(elemStart);
+                }
                 pos += (int)elemSize;
                 continue;
             }
@@ -334,7 +377,7 @@ public sealed class MkvLiveAssDemuxer
         }
     }
 
-    private void ParseBlockGroup(byte[] data, int start, int end)
+    private bool ParseBlockGroup(byte[] data, int start, int end)
     {
         int blockPos = -1;
         int blockLen = 0;
@@ -372,42 +415,45 @@ public sealed class MkvLiveAssDemuxer
 
         if (blockPos >= 0 && blockLen >= 5)
         {
-            ParseBlockPayload(data, blockPos, blockPos + blockLen, durationMs);
+            return ParseBlockPayload(data, blockPos, blockPos + blockLen, durationMs);
         }
+        return false;
     }
 
-    private void ParseBlockPayload(byte[] data, int start, int end, long durationMs)
+    private bool ParseBlockPayload(byte[] data, int start, int end, long durationMs)
     {
         int pos = start;
         if (!MkvTrackMetadataParser.ReadVintValue(data, end, ref pos, out long trackNum))
         {
-            return;
+            return false;
         }
 
         int trackNumber = (int)trackNum;
         if (!_assTracks.Contains(trackNumber))
         {
-            return;
+            return false;
         }
 
         // 2 bytes signed big-endian relative timestamp + 1 byte flags
-        if (pos + 3 >= end) return;
+        if (pos + 3 >= end) return true;
         short relTicks = (short)((data[pos] << 8) | data[pos + 1]);
         byte flags = data[pos + 2];
         pos += 3;
 
         // Lacing (bits 1-2): raríssimo em S_TEXT/ASS; se presente, ignora com segurança
         int lacing = (flags >> 1) & 0x03;
-        if (lacing != 0) return;
+        if (lacing != 0) return true;
 
         int textLen = end - pos;
-        if (textLen <= 0) return;
+        if (textLen <= 0) return true;
 
         string rawChunk = MkvTrackMetadataParser.ReadString(data, pos, textLen, Encoding.UTF8);
-        if (string.IsNullOrWhiteSpace(rawChunk)) return;
-
-        long startMs = Math.Max(0, _clusterTimeMs + (long)Math.Round(relTicks * _ticksToMs));
-        _onBlock(new MkvAssBlock(trackNumber, startMs, durationMs > 0 ? durationMs : 4000, rawChunk));
+        if (!string.IsNullOrWhiteSpace(rawChunk))
+        {
+            long startMs = Math.Max(0, _clusterTimeMs + (long)Math.Round(relTicks * _ticksToMs));
+            _onBlock(new MkvAssBlock(trackNumber, startMs, durationMs > 0 ? durationMs : 4000, rawChunk));
+        }
+        return true;
     }
 
     private static int FindClusterSync(byte[] data, int start, int end)

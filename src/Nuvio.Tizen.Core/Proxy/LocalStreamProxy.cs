@@ -32,6 +32,7 @@ public sealed class LocalStreamProxy : IDisposable
         RegexOptions.IgnoreCase | RegexOptions.Compiled);
 
     private sealed record TailCacheEntry(long StartOffset, byte[] Bytes);
+    private readonly record struct BytePatch(long Offset, byte Value);
 
     private sealed class StreamRegistration
     {
@@ -44,6 +45,7 @@ public sealed class LocalStreamProxy : IDisposable
         public long TotalContentLength { get; }
         public byte[]? HeadCache { get; }
         public Action<long, byte[], int, int>? OnStreamBytes { get; }
+        public BytePatch[]? BytePatches { get; }
         public bool HasSensitiveAuthHeaders { get; }
 
         public Uri? PinnedUri
@@ -66,7 +68,8 @@ public sealed class LocalStreamProxy : IDisposable
             byte[]? headCache,
             long totalContentLength,
             Action<long, byte[], int, int>? onStreamBytes = null,
-            TailCacheEntry? initialTailCache = null)
+            TailCacheEntry? initialTailCache = null,
+            BytePatch[]? bytePatches = null)
         {
             OriginalUri = originalUri;
             Headers = headers;
@@ -76,6 +79,7 @@ public sealed class LocalStreamProxy : IDisposable
             _tailCache = initialTailCache;
             TotalContentLength = totalContentLength;
             OnStreamBytes = onStreamBytes;
+            BytePatches = bytePatches;
             HasSensitiveAuthHeaders = headers.Keys.Any(k =>
                 k.Equals("Authorization", StringComparison.OrdinalIgnoreCase) ||
                 k.Equals("Cookie", StringComparison.OrdinalIgnoreCase));
@@ -236,7 +240,8 @@ public sealed class LocalStreamProxy : IDisposable
         long totalContentLength = -1,
         Action<long, byte[], int, int>? onStreamBytes = null,
         byte[]? tailCache = null,
-        long tailCacheStartOffset = -1)
+        long tailCacheStartOffset = -1,
+        IReadOnlyDictionary<long, byte>? bytePatches = null)
     {
         if (Port == 0)
         {
@@ -262,12 +267,16 @@ public sealed class LocalStreamProxy : IDisposable
             ? new TailCacheEntry(tailCacheStartOffset, tailCache)
             : null;
 
+        BytePatch[]? patchArray = bytePatches is { Count: > 0 }
+            ? bytePatches.Where(kv => kv.Key >= 0).OrderBy(kv => kv.Key).Select(kv => new BytePatch(kv.Key, kv.Value)).ToArray()
+            : null;
+
         var headerCopy = headers is null
             ? new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
             : new Dictionary<string, string>(headers, StringComparer.OrdinalIgnoreCase);
 
         var token = Guid.NewGuid().ToString("N")[..12];
-        _registrations[token] = new StreamRegistration(uri, headerCopy, contentTypeOverride, pinnedUri, headCache, totalContentLength, onStreamBytes, initialTail);
+        _registrations[token] = new StreamRegistration(uri, headerCopy, contentTypeOverride, pinnedUri, headCache, totalContentLength, onStreamBytes, initialTail, patchArray);
         _registrationOrder.Enqueue(token);
 
         while (_registrationOrder.Count > 32 && _registrationOrder.TryDequeue(out var oldest))
@@ -452,13 +461,13 @@ public sealed class LocalStreamProxy : IDisposable
                             ? BuildFastCachedHeaders(206, "Partial Content", contentTypeOverride, sliceLen, $"bytes {rStart}-{rEnd}/{registration.TotalContentLength}")
                             : BuildFastCachedHeaders(200, "OK", contentTypeOverride, sliceLen, contentRange: null);
                         await stream.WriteAsync(Encoding.ASCII.GetBytes(fastHeaders), ct).ConfigureAwait(false);
-                        await stream.WriteAsync(headCache.AsMemory((int)rStart, sliceLen), ct).ConfigureAwait(false);
-                        await stream.FlushAsync(ct).ConfigureAwait(false);
-                        RecordBytes(sliceLen);
                         if (registration.OnStreamBytes is { } headTap)
                         {
                             try { headTap(rStart, headCache, (int)rStart, sliceLen); } catch { }
                         }
+                        await WritePossiblyPatchedSliceAsync(stream, headCache, (int)rStart, sliceLen, rStart, registration.BytePatches, ct).ConfigureAwait(false);
+                        await stream.FlushAsync(ct).ConfigureAwait(false);
+                        RecordBytes(sliceLen);
                         return;
                     }
 
@@ -473,7 +482,7 @@ public sealed class LocalStreamProxy : IDisposable
                             ? BuildFastCachedHeaders(206, "Partial Content", contentTypeOverride, sliceLen, $"bytes {rStart}-{rEnd}/{registration.TotalContentLength}")
                             : BuildFastCachedHeaders(200, "OK", contentTypeOverride, sliceLen, contentRange: null);
                         await stream.WriteAsync(Encoding.ASCII.GetBytes(fastHeaders), ct).ConfigureAwait(false);
-                        await stream.WriteAsync(tailCache.Bytes.AsMemory(tailOffset, sliceLen), ct).ConfigureAwait(false);
+                        await WritePossiblyPatchedSliceAsync(stream, tailCache.Bytes, tailOffset, sliceLen, rStart, registration.BytePatches, ct).ConfigureAwait(false);
                         await stream.FlushAsync(ct).ConfigureAwait(false);
                         RecordBytes(sliceLen);
                         return;
@@ -504,13 +513,13 @@ public sealed class LocalStreamProxy : IDisposable
                         await stream.WriteAsync(Encoding.ASCII.GetBytes(hybridRespHeaders), ct).ConfigureAwait(false);
 
                         int headSliceLen = (int)(hybridHead.Length - rStart);
-                        await stream.WriteAsync(hybridHead.AsMemory((int)rStart, headSliceLen), ct).ConfigureAwait(false);
-                        await stream.FlushAsync(ct).ConfigureAwait(false);
-                        RecordBytes(headSliceLen);
                         if (registration.OnStreamBytes is { } hybridTap)
                         {
                             try { hybridTap(rStart, hybridHead, (int)rStart, headSliceLen); } catch { }
                         }
+                        await WritePossiblyPatchedSliceAsync(stream, hybridHead, (int)rStart, headSliceLen, rStart, registration.BytePatches, ct).ConfigureAwait(false);
+                        await stream.FlushAsync(ct).ConfigureAwait(false);
+                        RecordBytes(headSliceLen);
 
                         using var contResult = await upstreamContinuationTask.ConfigureAwait(false);
                         var contResp = contResult.Response;
@@ -534,7 +543,7 @@ public sealed class LocalStreamProxy : IDisposable
                                     toSkip -= got;
                                 }
                             }
-                            await PumpWithReadAheadAsync(contStream, stream, contStart, registration.OnStreamBytes, ct).ConfigureAwait(false);
+                            await PumpWithReadAheadAsync(contStream, stream, contStart, registration.OnStreamBytes, registration.BytePatches, ct).ConfigureAwait(false);
                             await stream.FlushAsync(ct).ConfigureAwait(false);
                         }
                         return;
@@ -594,8 +603,9 @@ public sealed class LocalStreamProxy : IDisposable
 
             long startByteOffset = response.Content.Headers.ContentRange?.From ?? 0L;
             var byteTap = isSubRequest ? null : registration.OnStreamBytes;
+            var bytePatches = isSubRequest ? null : registration.BytePatches;
             await using var upstreamStream = await response.Content.ReadAsStreamAsync(ct).ConfigureAwait(false);
-            await PumpWithReadAheadAsync(upstreamStream, stream, startByteOffset, byteTap, ct).ConfigureAwait(false);
+            await PumpWithReadAheadAsync(upstreamStream, stream, startByteOffset, byteTap, bytePatches, ct).ConfigureAwait(false);
             await stream.FlushAsync(ct).ConfigureAwait(false);
         }
         catch (OperationCanceledException)
@@ -620,6 +630,71 @@ public sealed class LocalStreamProxy : IDisposable
         }
     }
 
+    private static async Task WritePossiblyPatchedSliceAsync(
+        Stream clientStream,
+        byte[] source,
+        int offset,
+        int length,
+        long fileStartOffset,
+        BytePatch[]? patches,
+        CancellationToken ct)
+    {
+        if (patches is not { Length: > 0 } || length <= 0)
+        {
+            await clientStream.WriteAsync(source.AsMemory(offset, length), ct).ConfigureAwait(false);
+            return;
+        }
+
+        long fileEndExclusive = fileStartOffset + length;
+        bool overlaps = false;
+        for (int i = 0; i < patches.Length; i++)
+        {
+            long p = patches[i].Offset;
+            if (p >= fileStartOffset && p < fileEndExclusive)
+            {
+                overlaps = true;
+                break;
+            }
+        }
+
+        if (!overlaps)
+        {
+            await clientStream.WriteAsync(source.AsMemory(offset, length), ct).ConfigureAwait(false);
+            return;
+        }
+
+        var copy = ArrayPool<byte>.Shared.Rent(length);
+        try
+        {
+            Buffer.BlockCopy(source, offset, copy, 0, length);
+            ApplyBytePatchesInPlace(copy, 0, length, fileStartOffset, patches);
+            await clientStream.WriteAsync(copy.AsMemory(0, length), ct).ConfigureAwait(false);
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(copy);
+        }
+    }
+
+    private static void ApplyBytePatchesInPlace(
+        byte[] buffer,
+        int offset,
+        int length,
+        long fileStartOffset,
+        BytePatch[]? patches)
+    {
+        if (patches is not { Length: > 0 } || length <= 0) return;
+        long fileEndExclusive = fileStartOffset + length;
+        for (int i = 0; i < patches.Length; i++)
+        {
+            long p = patches[i].Offset;
+            if (p >= fileStartOffset && p < fileEndExclusive)
+            {
+                buffer[offset + (int)(p - fileStartOffset)] = patches[i].Value;
+            }
+        }
+    }
+
     /// <summary>
     /// Pipeline assíncrono de leitura antecipada (2 MB = 8 blocos de 256 KB por conexão via ArrayPool):
     /// lê da CDN/Debrid em paralelo enquanto entrega ao socket da TV, reduzindo micro-engasgos em 4K Remux
@@ -630,6 +705,7 @@ public sealed class LocalStreamProxy : IDisposable
         Stream clientStream,
         long startByteOffset,
         Action<long, byte[], int, int>? onStreamBytes,
+        BytePatch[]? bytePatches,
         CancellationToken ct)
     {
         const int chunkSize = 262_144; // 256 KB
@@ -694,12 +770,15 @@ public sealed class LocalStreamProxy : IDisposable
             {
                 try
                 {
-                    await clientStream.WriteAsync(buf.AsMemory(0, len), ct).ConfigureAwait(false);
-                    RecordBytes(len);
+                    // Roda o tap ANTES de enviar para a TV (vê bytes originais do MKV para o libass)
+                    // e aplica patches de 1 byte (ex.: TrackType 0x11 -> 0x20) antes do mmplayer da Samsung vê-los.
                     if (onStreamBytes is not null)
                     {
                         try { onStreamBytes(currentOffset, buf, 0, len); } catch { }
                     }
+                    ApplyBytePatchesInPlace(buf, 0, len, currentOffset, bytePatches);
+                    await clientStream.WriteAsync(buf.AsMemory(0, len), ct).ConfigureAwait(false);
+                    RecordBytes(len);
                     currentOffset += len;
                 }
                 finally

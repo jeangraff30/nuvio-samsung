@@ -13,31 +13,59 @@
 extern "C" {
 #endif
 
+#define NUVIO_MAX_BANDS 2
+#define NUVIO_MAX_HEIGHT 1080
+
+typedef struct {
+    int x;
+    int y;
+    int w;
+    int h;
+} NuvioRect;
+
 typedef struct {
     ASS_Library* library;
     ASS_Renderer* renderer;
     ASS_Track* track;
+    int max_width;
+    int max_height;
     int width;
     int height;
-    uint8_t* rgba;        /* Pre-allocated width * height * 4 framebuffer (zero GC/realloc) */
+    int storage_width;
+    int storage_height;
+    uint8_t* rgba;        /* Pre-allocated max_width * max_height * 4 premultiplied RGBA framebuffer */
     int has_image;
-    int prev_x;
-    int prev_y;
-    int prev_w;
-    int prev_h;
-    int cur_x;
-    int cur_y;
-    int cur_w;
-    int cur_h;
+    int force_redraw;
+    int prev_band_count;
+    NuvioRect prev_rects[NUVIO_MAX_BANDS];
+    int cur_band_count;
+    NuvioRect cur_rects[NUVIO_MAX_BANDS];
     int live_read_order;
+    int is_live_track;
     char default_font_path[512];
 } NuvioAssContext;
+
+/* TrueType / OpenType / TTC magic bytes (prevents non-font firmware files from polluting libass) */
+static int is_valid_font_bytes(const unsigned char* data, int size) {
+    if (!data || size < 4) return 0;
+    return (data[0] == 0x00 && data[1] == 0x01 && data[2] == 0x00 && data[3] == 0x00) ||
+           memcmp(data, "OTTO", 4) == 0 ||
+           memcmp(data, "true", 4) == 0 ||
+           memcmp(data, "typ1", 4) == 0 ||
+           memcmp(data, "ttcf", 4) == 0;
+}
 
 static void nuvio_ass_msg_cb(int level, const char* fmt, va_list va, void* data) {
     (void)level;
     (void)fmt;
     (void)va;
     (void)data;
+}
+
+/* Exact (a * b + 127) / 255 for all 0..255 with zero integer division (ARMv7 fast path) */
+static inline uint32_t mul255(uint32_t a, uint32_t b) {
+    uint32_t t = a * b + 128u;
+    return (t + (t >> 8)) >> 8;
 }
 
 static void clear_rect(uint8_t* rgba, int stride_px, int x, int y, int w, int h) {
@@ -49,7 +77,30 @@ static void clear_rect(uint8_t* rgba, int stride_px, int x, int y, int w, int h)
     }
 }
 
-static void blend_ass_image(NuvioAssContext* ctx, const ASS_Image* img) {
+static void clear_prev_rects(NuvioAssContext* ctx) {
+    for (int i = 0; i < ctx->prev_band_count && i < NUVIO_MAX_BANDS; i++) {
+        NuvioRect r = ctx->prev_rects[i];
+        if (r.w > 0 && r.h > 0) {
+            clear_rect(ctx->rgba, ctx->width, r.x, r.y, r.w, r.h);
+        }
+        ctx->prev_rects[i].x = ctx->prev_rects[i].y = ctx->prev_rects[i].w = ctx->prev_rects[i].h = 0;
+    }
+    ctx->prev_band_count = 0;
+}
+
+static void reset_cur_rects(NuvioAssContext* ctx) {
+    for (int i = 0; i < NUVIO_MAX_BANDS; i++) {
+        ctx->cur_rects[i].x = ctx->cur_rects[i].y = ctx->cur_rects[i].w = ctx->cur_rects[i].h = 0;
+    }
+    ctx->cur_band_count = 0;
+    ctx->has_image = 0;
+}
+
+/*
+ * Fast Porter-Duff Source-Over directly in PREMULTIPLIED RGBA8888 (zero divisions per pixel).
+ * Output is ready for DALi ImageView(PreMultipliedAlpha = true) with zero C# post-processing.
+ */
+static void blend_ass_image_premul(NuvioAssContext* ctx, const ASS_Image* img) {
     if (!img || img->w <= 0 || img->h <= 0 || !img->bitmap) return;
 
     int dst_x = img->dst_x;
@@ -71,7 +122,13 @@ static void blend_ass_image(NuvioAssContext* ctx, const ASS_Image* img) {
     uint32_t sg = (c >> 16) & 0xFFu;
     uint32_t sb = (c >> 8)  & 0xFFu;
     uint32_t sa = 255u - (c & 0xFFu);
-    if (sa == 0) return;
+    if (sa == 0u) return;
+
+    /* Precompute full-coverage premultiplied RGB for interior glyph pixels (k == 255) */
+    uint32_t full_pr = mul255(sr, sa);
+    uint32_t full_pg = mul255(sg, sa);
+    uint32_t full_pb = mul255(sb, sa);
+    uint32_t full_inv_a = 255u - sa;
 
     for (int row = 0; row < h; row++) {
         const uint8_t* src_row = img->bitmap + (size_t)(src_y + row) * (size_t)img->stride + (size_t)src_x;
@@ -79,31 +136,52 @@ static void blend_ass_image(NuvioAssContext* ctx, const ASS_Image* img) {
 
         for (int col = 0; col < w; col++) {
             uint32_t k = src_row[col];
-            if (k == 0) continue;
-
-            /* Effective source alpha in 0..255 */
-            uint32_t a = (k * sa + 127u) / 255u;
-            if (a == 0) continue;
+            if (k == 0u) continue;
 
             uint8_t* px = dst_row + (size_t)col * 4u;
             uint32_t da = px[3];
 
+            if (k == 255u) {
+                if (sa == 255u || da == 0u) {
+                    px[0] = (uint8_t)full_pr;
+                    px[1] = (uint8_t)full_pg;
+                    px[2] = (uint8_t)full_pb;
+                    px[3] = (uint8_t)sa;
+                } else {
+                    uint32_t r = full_pr + mul255(px[0], full_inv_a);
+                    uint32_t g = full_pg + mul255(px[1], full_inv_a);
+                    uint32_t b = full_pb + mul255(px[2], full_inv_a);
+                    uint32_t a = sa      + mul255(da,    full_inv_a);
+                    px[0] = (uint8_t)(r > 255u ? 255u : r);
+                    px[1] = (uint8_t)(g > 255u ? 255u : g);
+                    px[2] = (uint8_t)(b > 255u ? 255u : b);
+                    px[3] = (uint8_t)(a > 255u ? 255u : a);
+                }
+                continue;
+            }
+
+            uint32_t a = mul255(k, sa);
+            if (a == 0u) continue;
+
+            uint32_t pr = mul255(sr, a);
+            uint32_t pg = mul255(sg, a);
+            uint32_t pb = mul255(sb, a);
+
             if (a == 255u || da == 0u) {
-                px[0] = (uint8_t)sr;
-                px[1] = (uint8_t)sg;
-                px[2] = (uint8_t)sb;
+                px[0] = (uint8_t)pr;
+                px[1] = (uint8_t)pg;
+                px[2] = (uint8_t)pb;
                 px[3] = (uint8_t)a;
             } else {
-                /* Porter-Duff source-over in straight RGBA */
                 uint32_t inv_a = 255u - a;
-                uint32_t out_a = a + (da * inv_a + 127u) / 255u;
-                if (out_a > 0u) {
-                    uint32_t da_scaled = (da * inv_a + 127u) / 255u;
-                    px[0] = (uint8_t)((sr * a + (uint32_t)px[0] * da_scaled + out_a / 2u) / out_a);
-                    px[1] = (uint8_t)((sg * a + (uint32_t)px[1] * da_scaled + out_a / 2u) / out_a);
-                    px[2] = (uint8_t)((sb * a + (uint32_t)px[2] * da_scaled + out_a / 2u) / out_a);
-                    px[3] = (uint8_t)(out_a > 255u ? 255u : out_a);
-                }
+                uint32_t r = pr + mul255(px[0], inv_a);
+                uint32_t g = pg + mul255(px[1], inv_a);
+                uint32_t b = pb + mul255(px[2], inv_a);
+                uint32_t oa = a + mul255(da,    inv_a);
+                px[0] = (uint8_t)(r  > 255u ? 255u : r);
+                px[1] = (uint8_t)(g  > 255u ? 255u : g);
+                px[2] = (uint8_t)(b  > 255u ? 255u : b);
+                px[3] = (uint8_t)(oa > 255u ? 255u : oa);
             }
         }
     }
@@ -115,15 +193,19 @@ NUVIO_API int nuvio_ass_version(void) {
 
 NUVIO_API void* nuvio_ass_create(int width, int height) {
     if (width <= 0 || height <= 0 || width > 1920 || height > 1080) {
-        width = 1280;
-        height = 720;
+        width = 1920;
+        height = 1080;
     }
 
     NuvioAssContext* ctx = (NuvioAssContext*)calloc(1, sizeof(NuvioAssContext));
     if (!ctx) return NULL;
 
+    ctx->max_width = width;
+    ctx->max_height = height;
     ctx->width = width;
     ctx->height = height;
+    ctx->storage_width = width;
+    ctx->storage_height = height;
     ctx->rgba = (uint8_t*)calloc((size_t)width * (size_t)height, 4u);
     if (!ctx->rgba) {
         free(ctx);
@@ -148,8 +230,13 @@ NUVIO_API void* nuvio_ass_create(int width, int height) {
         return NULL;
     }
 
+    ass_set_shaper(ctx->renderer, ASS_SHAPING_COMPLEX);
+    ass_set_hinting(ctx->renderer, ASS_HINTING_LIGHT);
     ass_set_frame_size(ctx->renderer, width, height);
     ass_set_storage_size(ctx->renderer, width, height);
+    /* Generous glyph & bitmap cache (matches nuvio-native-legacy 32MB bitmap limit) to prevent
+     * mid-karaoke glyph re-rasterization spikes when anime openings animate 10+ embedded fonts */
+    ass_set_cache_limits(ctx->renderer, 4096, 32);
     /* No fontconfig dependency: use bundled fonts added via nuvio_ass_add_font */
     ass_set_fonts(ctx->renderer, NULL, "sans-serif", ASS_FONTPROVIDER_NONE, NULL, 0);
     return ctx;
@@ -165,6 +252,42 @@ NUVIO_API void nuvio_ass_destroy(void* handle) {
     free(ctx);
 }
 
+/* Dynamically switches active canvas (e.g. 1920x1080 <-> 1280x720) with zero heap reallocation */
+NUVIO_API int nuvio_ass_set_frame_size(void* handle, int width, int height) {
+    NuvioAssContext* ctx = (NuvioAssContext*)handle;
+    if (!ctx || !ctx->renderer) return 0;
+    if (width <= 0 || height <= 0 || width > ctx->max_width || height > ctx->max_height) {
+        return 0;
+    }
+    if (ctx->width == width && ctx->height == height) {
+        return 1;
+    }
+
+    clear_prev_rects(ctx);
+    reset_cur_rects(ctx);
+    ctx->width = width;
+    ctx->height = height;
+    ctx->force_redraw = 1;
+    ass_set_frame_size(ctx->renderer, width, height);
+    ass_set_storage_size(ctx->renderer, ctx->storage_width, ctx->storage_height);
+    return 1;
+}
+
+/* Sets decoded video resolution so libass scales borders/blur/positioning accurately for non-16:9 videos */
+NUVIO_API void nuvio_ass_set_storage_size(void* handle, int video_w, int video_h) {
+    NuvioAssContext* ctx = (NuvioAssContext*)handle;
+    if (!ctx || !ctx->renderer) return;
+    if (video_w < 2 || video_h < 2) {
+        video_w = ctx->max_width;
+        video_h = ctx->max_height;
+    }
+    if (ctx->storage_width == video_w && ctx->storage_height == video_h) return;
+    ctx->storage_width = video_w;
+    ctx->storage_height = video_h;
+    ass_set_storage_size(ctx->renderer, video_w, video_h);
+    ctx->force_redraw = 1;
+}
+
 NUVIO_API void nuvio_ass_set_default_font(void* handle, const char* font_path) {
     NuvioAssContext* ctx = (NuvioAssContext*)handle;
     if (!ctx || !ctx->renderer || !font_path || font_path[0] == '\0') return;
@@ -172,15 +295,26 @@ NUVIO_API void nuvio_ass_set_default_font(void* handle, const char* font_path) {
     if (len >= sizeof(ctx->default_font_path)) len = sizeof(ctx->default_font_path) - 1;
     memcpy(ctx->default_font_path, font_path, len);
     ctx->default_font_path[len] = '\0';
-    ass_set_fonts(ctx->renderer, ctx->default_font_path, NULL, ASS_FONTPROVIDER_NONE, NULL, 0);
+    ass_set_fonts(ctx->renderer, ctx->default_font_path, "sans-serif", ASS_FONTPROVIDER_NONE, NULL, 0);
+    ctx->force_redraw = 1;
 }
 
-NUVIO_API void nuvio_ass_add_font(void* handle, const char* name, const unsigned char* data, int data_size) {
+/* Registers a font in memory without rebuilding fontselect on every call; call nuvio_ass_commit_fonts() after batch */
+NUVIO_API int nuvio_ass_add_font(void* handle, const char* name, const unsigned char* data, int data_size) {
     NuvioAssContext* ctx = (NuvioAssContext*)handle;
-    if (!ctx || !ctx->library || !name || !data || data_size <= 0) return;
+    if (!ctx || !ctx->library || !name || !data || data_size <= 0) return 0;
+    if (!is_valid_font_bytes(data, data_size)) return 0;
     ass_add_font(ctx->library, name, (const char*)data, data_size);
+    ctx->force_redraw = 1;
+    return 1;
+}
+
+NUVIO_API void nuvio_ass_commit_fonts(void* handle) {
+    NuvioAssContext* ctx = (NuvioAssContext*)handle;
+    if (!ctx || !ctx->renderer) return;
     const char* def = ctx->default_font_path[0] != '\0' ? ctx->default_font_path : NULL;
-    ass_set_fonts(ctx->renderer, def, NULL, ASS_FONTPROVIDER_NONE, NULL, 0);
+    ass_set_fonts(ctx->renderer, def, "sans-serif", ASS_FONTPROVIDER_NONE, NULL, 0);
+    ctx->force_redraw = 1;
 }
 
 NUVIO_API void nuvio_ass_clear_track(void* handle) {
@@ -190,13 +324,11 @@ NUVIO_API void nuvio_ass_clear_track(void* handle) {
         ass_free_track(ctx->track);
         ctx->track = NULL;
     }
-    if (ctx->prev_w > 0 && ctx->prev_h > 0) {
-        clear_rect(ctx->rgba, ctx->width, ctx->prev_x, ctx->prev_y, ctx->prev_w, ctx->prev_h);
-    }
-    ctx->has_image = 0;
-    ctx->prev_x = ctx->prev_y = ctx->prev_w = ctx->prev_h = 0;
-    ctx->cur_x = ctx->cur_y = ctx->cur_w = ctx->cur_h = 0;
+    clear_prev_rects(ctx);
+    reset_cur_rects(ctx);
+    ctx->force_redraw = 0;
     ctx->live_read_order = 0;
+    ctx->is_live_track = 0;
 }
 
 NUVIO_API int nuvio_ass_load_full_script(void* handle, const char* data, int data_size) {
@@ -205,6 +337,8 @@ NUVIO_API int nuvio_ass_load_full_script(void* handle, const char* data, int dat
 
     nuvio_ass_clear_track(ctx);
     ctx->track = ass_read_memory(ctx->library, (char*)data, (size_t)data_size, NULL);
+    ctx->is_live_track = 0;
+    ctx->force_redraw = 1;
     return ctx->track != NULL ? 1 : 0;
 }
 
@@ -217,6 +351,8 @@ NUVIO_API int nuvio_ass_load_header(void* handle, const char* codec_private, int
     if (!ctx->track) return 0;
 
     ass_process_codec_private(ctx->track, (char*)codec_private, data_size);
+    ctx->is_live_track = 1;
+    ctx->force_redraw = 1;
     return 1;
 }
 
@@ -237,56 +373,83 @@ NUVIO_API void nuvio_ass_flush_events(void* handle) {
     NuvioAssContext* ctx = (NuvioAssContext*)handle;
     if (!ctx || !ctx->track) return;
     ass_flush_events(ctx->track);
-    if (ctx->prev_w > 0 && ctx->prev_h > 0) {
-        clear_rect(ctx->rgba, ctx->width, ctx->prev_x, ctx->prev_y, ctx->prev_w, ctx->prev_h);
-    }
-    ctx->has_image = 0;
-    ctx->prev_x = ctx->prev_y = ctx->prev_w = ctx->prev_h = 0;
-    ctx->cur_x = ctx->cur_y = ctx->cur_w = ctx->cur_h = 0;
+    clear_prev_rects(ctx);
+    reset_cur_rects(ctx);
+    ctx->force_redraw = 1;
 }
 
-NUVIO_API int nuvio_ass_render(
+static void write_out_rects(const NuvioAssContext* ctx, int* out_band_count, int* out_rects_8) {
+    if (out_band_count) *out_band_count = ctx->cur_band_count;
+    if (out_rects_8) {
+        for (int i = 0; i < NUVIO_MAX_BANDS; i++) {
+            out_rects_8[i * 4 + 0] = (i < ctx->cur_band_count) ? ctx->cur_rects[i].x : 0;
+            out_rects_8[i * 4 + 1] = (i < ctx->cur_band_count) ? ctx->cur_rects[i].y : 0;
+            out_rects_8[i * 4 + 2] = (i < ctx->cur_band_count) ? ctx->cur_rects[i].w : 0;
+            out_rects_8[i * 4 + 3] = (i < ctx->cur_band_count) ? ctx->cur_rects[i].h : 0;
+        }
+    }
+}
+
+/*
+ * Renders into premultiplied RGBA and splits into up to 2 tight dirty bands (e.g. top romaji +
+ * bottom PT-BR translation during anime openings) when a large vertical empty gap separates them,
+ * eliminating ~80% of empty middle-screen copies and GPU texture uploads.
+ */
+NUVIO_API int nuvio_ass_render_bands(
     void* handle,
     long long time_ms,
     int* out_changed,
-    int* out_x,
-    int* out_y,
-    int* out_w,
-    int* out_h)
+    int* out_band_count,
+    int* out_rects_8)
 {
     if (out_changed) *out_changed = 0;
-    if (out_x) *out_x = 0;
-    if (out_y) *out_y = 0;
-    if (out_w) *out_w = 0;
-    if (out_h) *out_h = 0;
+    if (out_band_count) *out_band_count = 0;
+    if (out_rects_8) memset(out_rects_8, 0, sizeof(int) * 8);
 
     NuvioAssContext* ctx = (NuvioAssContext*)handle;
     if (!ctx || !ctx->renderer || !ctx->track) return 0;
+
+    /* Prune long-expired live MKV events so dense karaoke openings never accumulate unbounded dead events
+     * while preserving a 10s lookback window for short backward seeks. */
+    if (ctx->is_live_track && ctx->track->n_events > 1200 && time_ms > 12000) {
+        long long cutoff = time_ms - 10000;
+        int write_idx = 0;
+        for (int i = 0; i < ctx->track->n_events; i++) {
+            ASS_Event ev = ctx->track->events[i];
+            if (ev.Start + ev.Duration < cutoff) {
+                ass_free_event(ctx->track, i);
+            } else {
+                if (write_idx != i) {
+                    ctx->track->events[write_idx] = ev;
+                }
+                write_idx++;
+            }
+        }
+        ctx->track->n_events = write_idx;
+    }
 
     int detect_change = 0;
     ASS_Image* img = ass_render_frame(ctx->renderer, ctx->track, time_ms, &detect_change);
 
     int now_has_image = (img != NULL) ? 1 : 0;
-    if (detect_change == 0 && now_has_image == ctx->has_image) {
-        if (out_x) *out_x = ctx->cur_x;
-        if (out_y) *out_y = ctx->cur_y;
-        if (out_w) *out_w = ctx->cur_w;
-        if (out_h) *out_h = ctx->cur_h;
+    if (!ctx->force_redraw && detect_change == 0 && now_has_image == ctx->has_image) {
+        write_out_rects(ctx, out_band_count, out_rects_8);
         return ctx->has_image;
     }
+    ctx->force_redraw = 0;
 
-    /* Dirty-rect clear of ONLY the previous subtitle area */
-    if (ctx->prev_w > 0 && ctx->prev_h > 0) {
-        clear_rect(ctx->rgba, ctx->width, ctx->prev_x, ctx->prev_y, ctx->prev_w, ctx->prev_h);
-    }
+    /* Clear ONLY the previous 1 or 2 tight subtitle rects */
+    clear_prev_rects(ctx);
 
     if (!img) {
-        ctx->has_image = 0;
-        ctx->prev_x = ctx->prev_y = ctx->prev_w = ctx->prev_h = 0;
-        ctx->cur_x = ctx->cur_y = ctx->cur_w = ctx->cur_h = 0;
+        reset_cur_rects(ctx);
         if (out_changed) *out_changed = 1;
         return 0;
     }
+
+    uint8_t row_has_ink[NUVIO_MAX_HEIGHT];
+    int h_limit = ctx->height <= NUVIO_MAX_HEIGHT ? ctx->height : NUVIO_MAX_HEIGHT;
+    memset(row_has_ink, 0, (size_t)h_limit);
 
     int min_x = ctx->width;
     int min_y = ctx->height;
@@ -294,7 +457,9 @@ NUVIO_API int nuvio_ass_render(
     int max_y = 0;
 
     for (ASS_Image* cur = img; cur != NULL; cur = cur->next) {
-        if (cur->w <= 0 || cur->h <= 0) continue;
+        if (cur->w <= 0 || cur->h <= 0 || !cur->bitmap) continue;
+        if ((255u - (cur->color & 0xFFu)) == 0u) continue;
+
         int x0 = cur->dst_x < 0 ? 0 : cur->dst_x;
         int y0 = cur->dst_y < 0 ? 0 : cur->dst_y;
         int x1 = cur->dst_x + cur->w;
@@ -308,48 +473,164 @@ NUVIO_API int nuvio_ass_render(
         if (x1 > max_x) max_x = x1;
         if (y1 > max_y) max_y = y1;
 
-        blend_ass_image(ctx, cur);
+        int ry1 = y1 <= h_limit ? y1 : h_limit;
+        if (y0 < ry1) {
+            memset(row_has_ink + y0, 1, (size_t)(ry1 - y0));
+        }
+
+        blend_ass_image_premul(ctx, cur);
     }
 
     if (max_x <= min_x || max_y <= min_y) {
-        ctx->has_image = 0;
-        ctx->prev_x = ctx->prev_y = ctx->prev_w = ctx->prev_h = 0;
-        ctx->cur_x = ctx->cur_y = ctx->cur_w = ctx->cur_h = 0;
+        reset_cur_rects(ctx);
         if (out_changed) *out_changed = 1;
         return 0;
     }
 
+    /* Find the widest vertical empty gap between min_y and max_y */
+    int best_gap_start = -1;
+    int best_gap_len = 0;
+    int cur_gap_start = -1;
+    int scan_end = max_y <= h_limit ? max_y : h_limit;
+
+    for (int y = min_y; y < scan_end; y++) {
+        if (row_has_ink[y] == 0) {
+            if (cur_gap_start < 0) cur_gap_start = y;
+        } else if (cur_gap_start >= 0) {
+            int len = y - cur_gap_start;
+            if (len > best_gap_len) {
+                best_gap_len = len;
+                best_gap_start = cur_gap_start;
+            }
+            cur_gap_start = -1;
+        }
+    }
+
+    int min_split_gap = ctx->height / 9; /* >= 120px at 1080p, >= 80px at 720p */
+    if (best_gap_len >= min_split_gap && best_gap_start > min_y) {
+        int split_y = best_gap_start + (best_gap_len / 2);
+        int b0_x0 = ctx->width, b0_y0 = ctx->height, b0_x1 = 0, b0_y1 = 0;
+        int b1_x0 = ctx->width, b1_y0 = ctx->height, b1_x1 = 0, b1_y1 = 0;
+
+        for (ASS_Image* cur = img; cur != NULL; cur = cur->next) {
+            if (cur->w <= 0 || cur->h <= 0 || !cur->bitmap) continue;
+            if ((255u - (cur->color & 0xFFu)) == 0u) continue;
+
+            int x0 = cur->dst_x < 0 ? 0 : cur->dst_x;
+            int y0 = cur->dst_y < 0 ? 0 : cur->dst_y;
+            int x1 = cur->dst_x + cur->w;
+            int y1 = cur->dst_y + cur->h;
+            if (x1 > ctx->width)  x1 = ctx->width;
+            if (y1 > ctx->height) y1 = ctx->height;
+            if (x1 <= x0 || y1 <= y0) continue;
+
+            if (y1 <= split_y) {
+                if (x0 < b0_x0) b0_x0 = x0;
+                if (y0 < b0_y0) b0_y0 = y0;
+                if (x1 > b0_x1) b0_x1 = x1;
+                if (y1 > b0_y1) b0_y1 = y1;
+            } else {
+                if (x0 < b1_x0) b1_x0 = x0;
+                if (y0 < b1_y0) b1_y0 = y0;
+                if (x1 > b1_x1) b1_x1 = x1;
+                if (y1 > b1_y1) b1_y1 = y1;
+            }
+        }
+
+        if (b0_x1 > b0_x0 && b0_y1 > b0_y0 && b1_x1 > b1_x0 && b1_y1 > b1_y0) {
+            ctx->cur_rects[0].x = b0_x0;
+            ctx->cur_rects[0].y = b0_y0;
+            ctx->cur_rects[0].w = b0_x1 - b0_x0;
+            ctx->cur_rects[0].h = b0_y1 - b0_y0;
+
+            ctx->cur_rects[1].x = b1_x0;
+            ctx->cur_rects[1].y = b1_y0;
+            ctx->cur_rects[1].w = b1_x1 - b1_x0;
+            ctx->cur_rects[1].h = b1_y1 - b1_y0;
+
+            ctx->cur_band_count = 2;
+            ctx->prev_band_count = 2;
+            ctx->prev_rects[0] = ctx->cur_rects[0];
+            ctx->prev_rects[1] = ctx->cur_rects[1];
+            ctx->has_image = 1;
+
+            if (out_changed) *out_changed = 1;
+            write_out_rects(ctx, out_band_count, out_rects_8);
+            return 1;
+        }
+    }
+
+    ctx->cur_rects[0].x = min_x;
+    ctx->cur_rects[0].y = min_y;
+    ctx->cur_rects[0].w = max_x - min_x;
+    ctx->cur_rects[0].h = max_y - min_y;
+    ctx->cur_rects[1].x = ctx->cur_rects[1].y = ctx->cur_rects[1].w = ctx->cur_rects[1].h = 0;
+    ctx->cur_band_count = 1;
+    ctx->prev_band_count = 1;
+    ctx->prev_rects[0] = ctx->cur_rects[0];
     ctx->has_image = 1;
-    ctx->cur_x = min_x;
-    ctx->cur_y = min_y;
-    ctx->cur_w = max_x - min_x;
-    ctx->cur_h = max_y - min_y;
-    ctx->prev_x = ctx->cur_x;
-    ctx->prev_y = ctx->cur_y;
-    ctx->prev_w = ctx->cur_w;
-    ctx->prev_h = ctx->cur_h;
 
     if (out_changed) *out_changed = 1;
-    if (out_x) *out_x = ctx->cur_x;
-    if (out_y) *out_y = ctx->cur_y;
-    if (out_w) *out_w = ctx->cur_w;
-    if (out_h) *out_h = ctx->cur_h;
+    write_out_rects(ctx, out_band_count, out_rects_8);
+    return 1;
+}
+
+NUVIO_API int nuvio_ass_copy_band_rgba(void* handle, int band_index, unsigned char* dst, int dst_capacity) {
+    NuvioAssContext* ctx = (NuvioAssContext*)handle;
+    if (!ctx || !ctx->has_image || !dst) return 0;
+    if (band_index < 0 || band_index >= ctx->cur_band_count || band_index >= NUVIO_MAX_BANDS) return 0;
+
+    NuvioRect r = ctx->cur_rects[band_index];
+    if (r.w <= 0 || r.h <= 0) return 0;
+
+    int needed = r.w * r.h * 4;
+    if (needed <= 0 || needed > dst_capacity) return 0;
+
+    size_t row_bytes = (size_t)r.w * 4u;
+    for (int row = 0; row < r.h; row++) {
+        const uint8_t* src = ctx->rgba + (((size_t)(r.y + row) * (size_t)ctx->width + (size_t)r.x) * 4u);
+        memcpy(dst + (size_t)row * row_bytes, src, row_bytes);
+    }
+    return needed;
+}
+
+/* Legacy single-rect wrappers retained for backwards ABI compatibility */
+NUVIO_API int nuvio_ass_render(
+    void* handle,
+    long long time_ms,
+    int* out_changed,
+    int* out_x,
+    int* out_y,
+    int* out_w,
+    int* out_h)
+{
+    int band_count = 0;
+    int rects[8] = { 0 };
+    int has = nuvio_ass_render_bands(handle, time_ms, out_changed, &band_count, rects);
+    if (!has || band_count <= 0) {
+        if (out_x) *out_x = 0;
+        if (out_y) *out_y = 0;
+        if (out_w) *out_w = 0;
+        if (out_h) *out_h = 0;
+        return 0;
+    }
+
+    int x0 = rects[0], y0 = rects[1], x1 = rects[0] + rects[2], y1 = rects[1] + rects[3];
+    if (band_count > 1 && rects[6] > 0 && rects[7] > 0) {
+        if (rects[4] < x0) x0 = rects[4];
+        if (rects[5] < y0) y0 = rects[5];
+        if (rects[4] + rects[6] > x1) x1 = rects[4] + rects[6];
+        if (rects[5] + rects[7] > y1) y1 = rects[5] + rects[7];
+    }
+    if (out_x) *out_x = x0;
+    if (out_y) *out_y = y0;
+    if (out_w) *out_w = x1 - x0;
+    if (out_h) *out_h = y1 - y0;
     return 1;
 }
 
 NUVIO_API int nuvio_ass_copy_dirty_rgba(void* handle, unsigned char* dst, int dst_capacity) {
-    NuvioAssContext* ctx = (NuvioAssContext*)handle;
-    if (!ctx || !ctx->has_image || !dst || ctx->cur_w <= 0 || ctx->cur_h <= 0) return 0;
-
-    int needed = ctx->cur_w * ctx->cur_h * 4;
-    if (needed <= 0 || needed > dst_capacity) return 0;
-
-    size_t row_bytes = (size_t)ctx->cur_w * 4u;
-    for (int row = 0; row < ctx->cur_h; row++) {
-        const uint8_t* src = ctx->rgba + (((size_t)(ctx->cur_y + row) * (size_t)ctx->width + (size_t)ctx->cur_x) * 4u);
-        memcpy(dst + (size_t)row * row_bytes, src, row_bytes);
-    }
-    return needed;
+    return nuvio_ass_copy_band_rgba(handle, 0, dst, dst_capacity);
 }
 
 #ifdef __cplusplus
