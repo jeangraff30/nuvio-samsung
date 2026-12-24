@@ -127,11 +127,22 @@ public sealed class DetailView : View
 
         Add(PlayerVisualHelper.CreateVerticalGradient(
             0f, 0f, NuvioThemeTokens.ViewportWidth, NuvioThemeTokens.ViewportHeight,
-            (0.0f, NuvioThemeTokens.FromHex("#121212", 0.24f)),
-            (0.55f, NuvioThemeTokens.FromHex("#121212", 0.44f)),
-            (1.0f, NuvioThemeTokens.FromHex("#000000", 0.84f))));
+            (0.0f, NuvioThemeTokens.FromHex("#121212", 0.14f)),
+            (0.55f, NuvioThemeTokens.FromHex("#121212", 0.26f)),
+            (1.0f, NuvioThemeTokens.FromHex("#000000", 0.58f))));
 
-        // Lower scrollable content (starts directly with REAL Episodes / Trailers so Stage 1 peeks them cleanly with zero duplication!)
+        // Full-Screen Nuvio TV Cinema Hero placed BEHIND _sectionsList so peeking episode/trailer cards
+        // at Y=1004..1080 are 100% bright and unshadowed, and no dark scrim ever passes over Stage 2!
+        _heroLayer = new View
+        {
+            Position = new Position(0, 0),
+            Size = new Size(NuvioThemeTokens.ViewportWidth, NuvioThemeTokens.ViewportHeight),
+            BackgroundColor = Color.Transparent,
+            ClippingMode = ClippingModeType.ClipToBoundingBox
+        };
+        Add(_heroLayer);
+
+        // Lower scrollable content (starts directly with REAL Episodes / Trailers so Stage 1 peeks them cleanly on top!)
         _sectionsList = new NuvioVerticalList(NuvioThemeTokens.ViewportWidth, NuvioThemeTokens.ViewportHeight, gap: 28f)
         {
             Position = new Position(0, Stage1PeekY),
@@ -150,16 +161,6 @@ public sealed class DetailView : View
             ClippingMode = ClippingModeType.ClipToBoundingBox
         };
         Add(_stage2Header);
-
-        // Full-Screen Nuvio TV Cinema Hero (no duplicate peek strip — _sectionsList peeks natively underneath!)
-        _heroLayer = new View
-        {
-            Position = new Position(0, 0),
-            Size = new Size(NuvioThemeTokens.ViewportWidth, NuvioThemeTokens.ViewportHeight),
-            BackgroundColor = Color.Transparent,
-            ClippingMode = ClippingModeType.ClipToBoundingBox
-        };
-        Add(_heroLayer);
 
         _loadingLabel = new TextLabel
         {
@@ -215,8 +216,8 @@ public sealed class DetailView : View
         _isScrolledDown = false;
         _isStage2Deep = false;
         _modeTransitionAnim?.Stop();
-        _blurVeil.PositionY = Stage1PeekY;
-        _blurVeil.Opacity = 1f;
+        _blurVeil.PositionY = 0f;
+        _blurVeil.Opacity = 0f;
         _blurVeil.Hide();
         _stage2Header.PositionY = -_activeStage2HeaderH;
         _sectionsList.PositionY = Stage1PeekY;
@@ -469,8 +470,8 @@ public sealed class DetailView : View
         {
             _isScrolledDown = false;
             _isStage2Deep = false;
-            _blurVeil.PositionY = Stage1PeekY;
-            _blurVeil.Opacity = 1f;
+            _blurVeil.PositionY = 0f;
+            _blurVeil.Opacity = 0f;
             _blurVeil.Hide();
             _stage2Header.PositionY = -_activeStage2HeaderH;
             _stage2Header.Show();
@@ -549,9 +550,10 @@ public sealed class DetailView : View
         _isStage2Deep = deep;
 
         float headerH = _activeStage2HeaderH;
-        // Move _heroLayer completely off-screen (-1080px) so ZERO pixels of Stage 1 UI or its black scrim ever overlap Stage 2!
+        // Move _heroLayer completely off-screen (-1080px); _blurVeil stays stationary at Y=0 and smoothly blurs
+        // the backdrop in place (ZERO sliding black band!) while Stage 1/Stage 2 content slides with zero fade.
         float targetHeroY = scrolledDown ? -NuvioThemeTokens.ViewportHeight : 0f;
-        float targetBlurY = scrolledDown ? 0f : Stage1PeekY;
+        float targetBlurOpacity = scrolledDown ? 1f : 0f;
         float targetHeaderY = scrolledDown ? (deep ? -headerH : 0f) : -headerH;
         float targetSectionsY = scrolledDown ? (deep ? 0f : headerH) : Stage1PeekY;
 
@@ -564,8 +566,8 @@ public sealed class DetailView : View
         {
             if (_modeTransitionAnim is null)
             {
-                // Snappy, buttery vertical slide with ZERO opacity fade
-                _modeTransitionAnim = new Animation(340)
+                // Silky cubic-bezier slide for Stage 1 <-> Stage 2 content (ZERO content fade, ZERO black bar!)
+                _modeTransitionAnim = new Animation(360)
                 {
                     DefaultAlphaFunction = new AlphaFunction(new Vector2(0.22f, 1.0f), new Vector2(0.36f, 1.0f))
                 };
@@ -590,11 +592,11 @@ public sealed class DetailView : View
             _sectionsList.Show();
             _stage2Header.Opacity = 1f;
             _stage2Header.Show();
-            _blurVeil.Opacity = 1f;
 
+            _blurVeil.PositionY = 0f;
             if (scrolledDown && !_blurVeil.Visibility)
             {
-                _blurVeil.PositionY = Stage1PeekY;
+                _blurVeil.Opacity = 0f;
                 _blurVeil.Show();
             }
             if (!scrolledDown)
@@ -605,8 +607,8 @@ public sealed class DetailView : View
             if (!scrolledDown || !wasScrolledDown)
             {
                 _modeTransitionAnim.AnimateTo(_heroLayer, "PositionY", targetHeroY);
+                _modeTransitionAnim.AnimateTo(_blurVeil, "Opacity", targetBlurOpacity);
             }
-            _modeTransitionAnim.AnimateTo(_blurVeil, "PositionY", targetBlurY);
             _modeTransitionAnim.AnimateTo(_stage2Header, "PositionY", targetHeaderY);
             _modeTransitionAnim.AnimateTo(_sectionsList, "PositionY", targetSectionsY);
             _modeTransitionAnim.Play();
@@ -616,9 +618,9 @@ public sealed class DetailView : View
             _heroLayer.Opacity = 1f;
             _sectionsList.Opacity = 1f;
             _stage2Header.Opacity = 1f;
-            _blurVeil.Opacity = 1f;
+            _blurVeil.PositionY = 0f;
+            _blurVeil.Opacity = targetBlurOpacity;
             _heroLayer.PositionY = targetHeroY;
-            _blurVeil.PositionY = targetBlurY;
             _stage2Header.PositionY = targetHeaderY;
             _sectionsList.PositionY = targetSectionsY;
             if (scrolledDown)
@@ -659,18 +661,12 @@ public sealed class DetailView : View
         const float heroH = NuvioThemeTokens.ViewportHeight; // Full-screen 1080px edge-to-edge sobre o _ambientBackdrop persistente
         var section = _heroLayer;
 
-        // Cinema scrims strictly using #000000 & #121212 so Hero text & bottom peek pop cleanly
+        // Subtle left-side readability vignette only (no heavy bottom black bar blocking peeking episodes or sliding across Stage 2!)
         section.Add(PlayerVisualHelper.CreateHorizontalGradient(
-            0f, 0f, 1180f, heroH,
-            (0.0f, NuvioThemeTokens.FromHex("#000000", 0.72f)),
-            (0.50f, NuvioThemeTokens.FromHex("#000000", 0.20f)),
+            0f, 380f, 1120f, heroH - 380f,
+            (0.0f, NuvioThemeTokens.FromHex("#000000", 0.56f)),
+            (0.55f, NuvioThemeTokens.FromHex("#000000", 0.16f)),
             (1.0f, Color.Transparent)));
-
-        section.Add(PlayerVisualHelper.CreateVerticalGradient(
-            0f, 480f, NuvioThemeTokens.ViewportWidth, heroH - 480f,
-            (0.0f, Color.Transparent),
-            (0.62f, NuvioThemeTokens.FromHex("#000000", 0.72f)),
-            (1.0f, NuvioThemeTokens.FromHex("#000000", 0.94f))));
 
         // Nuvio TV status pill above logo (e.g. "Novo episódio: quarta", "Novo", "Disponível em DD/MM/AAAA")
         var eyebrowText = BuildHeroEyebrowText(meta, isSeries);
@@ -680,7 +676,7 @@ public sealed class DetailView : View
             float pillW = Math.Min(680f, pillTextW + 44f);
             var eyebrowPill = new View
             {
-                Position = new Position(68, 434),
+                Position = new Position(68, 502),
                 Size = new Size(pillW, 44),
                 BackgroundColor = new Color(0.14f, 0.15f, 0.17f, 0.52f),
                 CornerRadius = NuvioThemeTokens.UniformRadius(22f),
@@ -704,12 +700,12 @@ public sealed class DetailView : View
             section.Add(eyebrowPill);
         }
 
-        // Clearlogo or crisp bold uppercase Title (Photo 1 position)
+        // Clearlogo or crisp bold uppercase Title (lowered +68px to sit cleanly above peeking episodes, matching Photo 1)
         if (!string.IsNullOrWhiteSpace(meta.Logo))
         {
             var logoImg = new ImageView
             {
-                Position = new Position(68, 494),
+                Position = new Position(68, 562),
                 Size = new Size(440, 134),
                 FittingMode = FittingModeType.ShrinkToFit
             };
@@ -720,7 +716,7 @@ public sealed class DetailView : View
         {
             section.Add(new TextLabel
             {
-                Position = new Position(68, 536),
+                Position = new Position(68, 604),
                 Size = new Size(920, 92),
                 Text = meta.Name.ToUpperInvariant(),
                 FontFamily = NuvioThemeTokens.PrimaryFontFamily,
@@ -741,7 +737,7 @@ public sealed class DetailView : View
 
         var metaRow = new View
         {
-            Position = new Position(68, 638),
+            Position = new Position(68, 706),
             Size = new Size(960, 34),
             BackgroundColor = Color.Transparent,
             Layout = new LinearLayout
@@ -791,7 +787,7 @@ public sealed class DetailView : View
 
         section.Add(new TextLabel
         {
-            Position = new Position(68, 678),
+            Position = new Position(68, 746),
             Size = new Size(880, 68),
             Text = previewText,
             FontFamily = NuvioThemeTokens.PrimaryFontFamily,
@@ -805,7 +801,7 @@ public sealed class DetailView : View
         // Date + Runtime + Real Metadata Badges only (no fake hardcoded 4K/HDR/5.1 chips)
         var infoRow = new View
         {
-            Position = new Position(68, 756),
+            Position = new Position(68, 824),
             Size = new Size(920, 34),
             BackgroundColor = Color.Transparent,
             Layout = new LinearLayout
@@ -840,7 +836,7 @@ public sealed class DetailView : View
             : "Reproduzir";
 
         var playBtn = NuvioUiComponents.CreatePrimaryPillButton(
-            68f, 814f, isSeries ? 316f : 250f, 64f,
+            68f, 882f, isSeries ? 316f : 250f, 64f,
             text: playLabelText,
             leadingIconFile: "ic_nuvio_play.svg",
             out _,
@@ -856,7 +852,7 @@ public sealed class DetailView : View
 
         float nextBtnX = (isSeries ? 402f : 336f);
         var libBtn = NuvioUiComponents.CreateCircularIconButton(
-            nextBtnX, 814f,
+            nextBtnX, 882f,
             _inLibrary ? "ic_nuvio_check.svg" : "ic_nuvio_plus.svg",
             out var libIcon, diameter: 64f, iconSize: 32f);
         libBtn.Activated += (_, _) => ToggleLibraryRequested?.Invoke(meta);
@@ -865,7 +861,7 @@ public sealed class DetailView : View
         _heroLibIcon = libIcon;
 
         var watchedBtn = NuvioUiComponents.CreateCircularIconButton(
-            nextBtnX + 80f, 814f,
+            nextBtnX + 80f, 882f,
             _isMovieWatched ? "ic_nuvio_check.svg" : "ic_nav_library.svg",
             out var watchedIcon, diameter: 64f, iconSize: 28f);
         watchedBtn.Activated += (_, _) => ToggleWatchedRequested?.Invoke(meta, null);
@@ -876,7 +872,7 @@ public sealed class DetailView : View
         if (meta.CollectionId is > 0 && !string.IsNullOrWhiteSpace(meta.CollectionName))
         {
             var colBtn = NuvioUiComponents.CreateCircularIconButton(
-                nextBtnX + 160f, 814f,
+                nextBtnX + 160f, 882f,
                 "ic_nav_collections.svg",
                 out _, diameter: 64f, iconSize: 28f);
             colBtn.Activated += (_, _) => CollectionRequested?.Invoke(meta.CollectionId.Value, meta.CollectionName!);
@@ -898,7 +894,7 @@ public sealed class DetailView : View
         {
             section.Add(new TextLabel
             {
-                Position = new Position(1280, 818),
+                Position = new Position(1280, 886),
                 Size = new Size(572, 66),
                 Text = $"Estrelando {string.Join(", ", starNames)}",
                 FontFamily = NuvioThemeTokens.PrimaryFontFamily,
