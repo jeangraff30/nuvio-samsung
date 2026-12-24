@@ -152,13 +152,14 @@ public sealed class DetailView : View
         Add(_sectionsList);
 
         // Stage 2 top header (centered Logo + Season pills for Series, or Logo + Trailers title for Movies)
-        // Parked above the top edge in Stage 1 and slides down seamlessly into place when entering Stage 2.
+        // Enters with Rise (+96 -> 0) + Fade In in sync with rising Episodes, and hides cleanly in Stage 1.
         _stage2Header = new View
         {
-            Position = new Position(0, -SeriesHeaderHeight),
+            Position = new Position(0, 96f),
             Size = new Size(NuvioThemeTokens.ViewportWidth, SeriesHeaderHeight),
             BackgroundColor = Color.Transparent,
-            ClippingMode = ClippingModeType.ClipToBoundingBox
+            ClippingMode = ClippingModeType.ClipToBoundingBox,
+            Opacity = 0f
         };
         Add(_stage2Header);
 
@@ -219,7 +220,8 @@ public sealed class DetailView : View
         _blurVeil.PositionY = 0f;
         _blurVeil.Opacity = 0f;
         _blurVeil.Hide();
-        _stage2Header.PositionY = -_activeStage2HeaderH;
+        _stage2Header.PositionY = 96f;
+        _stage2Header.Opacity = 0f;
         _sectionsList.PositionY = Stage1PeekY;
         _loadingLabel.Hide();
 
@@ -473,7 +475,8 @@ public sealed class DetailView : View
             _blurVeil.PositionY = 0f;
             _blurVeil.Opacity = 0f;
             _blurVeil.Hide();
-            _stage2Header.PositionY = -_activeStage2HeaderH;
+            _stage2Header.PositionY = 96f;
+            _stage2Header.Opacity = 0f;
             _stage2Header.Show();
             _heroLayer.Show();
             _heroLayer.Opacity = 1f;
@@ -493,10 +496,11 @@ public sealed class DetailView : View
             _blurVeil.Opacity = 1f;
             _blurVeil.Show();
             _stage2Header.PositionY = _isStage2Deep ? -_activeStage2HeaderH : 0f;
+            _stage2Header.Opacity = _isStage2Deep ? 0f : 1f;
             _stage2Header.Show();
-            _heroLayer.PositionY = -NuvioThemeTokens.ViewportHeight;
-            _heroLayer.Opacity = 1f;
-            _heroLayer.Hide();
+            _heroLayer.PositionY = -520f;
+            _heroLayer.Opacity = 0f;
+            _heroLayer.Show();
             _sectionsList.PositionY = _isStage2Deep ? 0f : _activeStage2HeaderH;
             _sectionsList.Opacity = 1f;
             _sectionsList.Show();
@@ -546,15 +550,19 @@ public sealed class DetailView : View
         if (!scrolledDown) deep = false;
         if (_isScrolledDown == scrolledDown && _isStage2Deep == deep) return;
         bool wasScrolledDown = _isScrolledDown;
+        bool wasDeep = _isStage2Deep;
         _isScrolledDown = scrolledDown;
         _isStage2Deep = deep;
 
         float headerH = _activeStage2HeaderH;
-        // Move _heroLayer completely off-screen (-1080px); _blurVeil stays stationary at Y=0 and smoothly blurs
-        // the backdrop in place (ZERO sliding black band!) while Stage 1/Stage 2 content slides with zero fade.
-        float targetHeroY = scrolledDown ? -NuvioThemeTokens.ViewportHeight : 0f;
+        const float heroSlideY = -520f;
+        const float headerRiseStartY = 96f;
+
+        float targetHeroY = scrolledDown ? heroSlideY : 0f;
+        float targetHeroOpacity = scrolledDown ? 0f : 1f;
         float targetBlurOpacity = scrolledDown ? 1f : 0f;
-        float targetHeaderY = scrolledDown ? (deep ? -headerH : 0f) : -headerH;
+        float targetHeaderY = scrolledDown ? (deep ? -headerH : 0f) : headerRiseStartY;
+        float targetHeaderOpacity = scrolledDown && !deep ? 1f : 0f;
         float targetSectionsY = scrolledDown ? (deep ? 0f : headerH) : Stage1PeekY;
 
         if (scrolledDown && !wasScrolledDown)
@@ -566,15 +574,19 @@ public sealed class DetailView : View
         {
             if (_modeTransitionAnim is null)
             {
-                // Silky cubic-bezier slide for Stage 1 <-> Stage 2 content (ZERO content fade, ZERO black bar!)
-                _modeTransitionAnim = new Animation(360)
+                // Synchronized 480ms tvOS choreography: cubic-bezier(0.22, 1, 0.36, 1) — smooth deceleration, zero bounce
+                _modeTransitionAnim = new Animation(480)
                 {
                     DefaultAlphaFunction = new AlphaFunction(new Vector2(0.22f, 1.0f), new Vector2(0.36f, 1.0f))
                 };
                 _modeTransitionAnim.Finished += (_, _) =>
                 {
-                    if (_isScrolledDown) _heroLayer.Hide();
-                    else _blurVeil.Hide();
+                    // Hide only _blurVeil in Stage 1 (0 FBO cost); keep _heroLayer & _stage2Header shown at Opacity=0
+                    // so DALi FocusManager UpFocusableView/DownFocusableView ALWAYS resolves focus back and forth!
+                    if (!_isScrolledDown)
+                    {
+                        _blurVeil.Hide();
+                    }
                 };
             }
             else
@@ -583,54 +595,94 @@ public sealed class DetailView : View
                 _modeTransitionAnim.Clear();
             }
 
-            if (!scrolledDown || !wasScrolledDown)
-            {
-                _heroLayer.Opacity = 1f;
-                _heroLayer.Show();
-            }
             _sectionsList.Opacity = 1f;
             _sectionsList.Show();
-            _stage2Header.Opacity = 1f;
-            _stage2Header.Show();
-
             _blurVeil.PositionY = 0f;
-            if (scrolledDown && !_blurVeil.Visibility)
+
+            if (scrolledDown && !wasScrolledDown)
             {
-                _blurVeil.Opacity = 0f;
-                _blurVeil.Show();
+                // ── Estado A -> Estado B (480ms synchronized choreography) ──
+                // 1. Static backdrop crossfade (0..320ms) into blurred ambient background
+                if (!_blurVeil.Visibility)
+                {
+                    _blurVeil.Opacity = 0f;
+                    _blurVeil.Show();
+                }
+                _modeTransitionAnim.AnimateTo(_blurVeil, "Opacity", 1f, 0, 320);
+
+                // 2. Hero info block slides UP (-520px) + fades OUT cleanly (0..260ms)
+                _heroLayer.Show();
+                _modeTransitionAnim.AnimateTo(_heroLayer, "PositionY", heroSlideY, 0, 420);
+                _modeTransitionAnim.AnimateTo(_heroLayer, "Opacity", 0f, 0, 260);
+
+                // 3. Centered Logo + Season header RISES UP (+96 -> 0) + fades IN (100..440ms)
+                if (!deep)
+                {
+                    _stage2Header.PositionY = headerRiseStartY;
+                    _stage2Header.Opacity = 0f;
+                    _stage2Header.Show();
+                    _modeTransitionAnim.AnimateTo(_stage2Header, "PositionY", 0f, 80, 480);
+                    _modeTransitionAnim.AnimateTo(_stage2Header, "Opacity", 1f, 100, 440);
+                }
+
+                // 4. Episodes & Trailers container glides UP continuously from bottom peek to Stage 2 (0..480ms, zero fade)
+                _modeTransitionAnim.AnimateTo(_sectionsList, "PositionY", targetSectionsY, 0, 480);
             }
-            if (!scrolledDown)
+            else if (!scrolledDown && wasScrolledDown)
             {
+                // ── Symmetric Reverse: Estado B -> Estado A (480ms) ──
                 _sectionsList.ScrollToY(0f, animate: false);
+
+                // 1. Crisp Hero artwork fades back in over ambient background (80..380ms)
+                _modeTransitionAnim.AnimateTo(_blurVeil, "Opacity", 0f, 60, 380);
+
+                // 2. Hero info block descends smoothly from top (-520 -> 0) with fade-in (100..460ms)
+                if (!_heroLayer.Visibility)
+                {
+                    _heroLayer.PositionY = heroSlideY;
+                    _heroLayer.Opacity = 0f;
+                    _heroLayer.Show();
+                }
+                _modeTransitionAnim.AnimateTo(_heroLayer, "PositionY", 0f, 0, 480);
+                _modeTransitionAnim.AnimateTo(_heroLayer, "Opacity", 1f, 100, 440);
+
+                // 3. Centered header descends slightly (0 -> +96) and fades out (0..260ms)
+                if (_stage2Header.Visibility)
+                {
+                    _modeTransitionAnim.AnimateTo(_stage2Header, "PositionY", headerRiseStartY, 0, 340);
+                    _modeTransitionAnim.AnimateTo(_stage2Header, "Opacity", 0f, 0, 240);
+                }
+
+                // 4. Episodes & Trailers container glides smoothly back down to bottom peek (0..480ms)
+                _modeTransitionAnim.AnimateTo(_sectionsList, "PositionY", Stage1PeekY, 0, 480);
+            }
+            else if (scrolledDown && wasScrolledDown && deep != wasDeep)
+            {
+                // ── Stage 2 Top <-> Stage 2 Deep (Episodes/Seasons <-> Trailers/Related/Cast) ──
+                _stage2Header.Show();
+                _modeTransitionAnim.AnimateTo(_stage2Header, "PositionY", targetHeaderY, 0, 340);
+                _modeTransitionAnim.AnimateTo(_stage2Header, "Opacity", targetHeaderOpacity, 0, 280);
+                _modeTransitionAnim.AnimateTo(_sectionsList, "PositionY", targetSectionsY, 0, 360);
             }
 
-            if (!scrolledDown || !wasScrolledDown)
-            {
-                _modeTransitionAnim.AnimateTo(_heroLayer, "PositionY", targetHeroY);
-                _modeTransitionAnim.AnimateTo(_blurVeil, "Opacity", targetBlurOpacity);
-            }
-            _modeTransitionAnim.AnimateTo(_stage2Header, "PositionY", targetHeaderY);
-            _modeTransitionAnim.AnimateTo(_sectionsList, "PositionY", targetSectionsY);
             _modeTransitionAnim.Play();
         }
         catch
         {
-            _heroLayer.Opacity = 1f;
             _sectionsList.Opacity = 1f;
-            _stage2Header.Opacity = 1f;
+            _sectionsList.PositionY = targetSectionsY;
             _blurVeil.PositionY = 0f;
             _blurVeil.Opacity = targetBlurOpacity;
             _heroLayer.PositionY = targetHeroY;
+            _heroLayer.Opacity = targetHeroOpacity;
             _stage2Header.PositionY = targetHeaderY;
-            _sectionsList.PositionY = targetSectionsY;
+            _stage2Header.Opacity = targetHeaderOpacity;
             if (scrolledDown)
             {
-                _heroLayer.Hide();
                 _blurVeil.Show();
             }
             else
             {
-                _heroLayer.Show();
                 _blurVeil.Hide();
             }
         }
@@ -1164,8 +1216,8 @@ public sealed class DetailView : View
             var unfocusedTint = new Color(1f, 1f, 1f, 0.72f);
             var statusRow = new View
             {
-                Position = new Position(16, 194),
-                Size = new Size(386, 26),
+                Position = new Position(16, 192),
+                Size = new Size(386, 28),
                 BackgroundColor = Color.Transparent,
                 Layout = new LinearLayout
                 {
@@ -1176,7 +1228,7 @@ public sealed class DetailView : View
             };
 
             string statusIconFile = epWatched && !hasProg ? "ic_nuvio_replay.svg" : "ic_nuvio_play.svg";
-            float statusIconSz = epWatched && !hasProg ? 18f : 15f;
+            float statusIconSz = epWatched && !hasProg ? 21f : 20f;
             var statusIcon = NuvioUiComponents.CreateMonochromeIcon(statusIconFile, 0f, 0f, statusIconSz, unfocusedTint);
             statusRow.Add(statusIcon);
 
@@ -1184,8 +1236,8 @@ public sealed class DetailView : View
             string statusText;
             if (hasProg && prog is not null)
             {
-                const float barW = 48f;
-                const float barH = 5f;
+                const float barW = 50f;
+                const float barH = 5.5f;
                 var pTrack = new View
                 {
                     Size = new Size(barW, barH),
