@@ -2350,10 +2350,25 @@ public sealed class PlayerOverlayView : View
             _datas[stagingIdx] = nextPixelData;
             _slotBytes[stagingIdx] = expectedBytes;
 
-            _baseX = MathF.Round(band.X * scaleX);
-            _baseY = MathF.Round(band.Y * scaleY);
-            _baseW = MathF.Round(band.Width * scaleX);
-            _baseH = MathF.Round(band.Height * scaleY);
+            bool isNativeScale = MathF.Abs(scaleX - 1f) < 0.001f && MathF.Abs(scaleY - 1f) < 0.001f;
+            if (isNativeScale)
+            {
+                _baseX = band.X;
+                _baseY = band.Y;
+                _baseW = band.Width;
+                _baseH = band.Height;
+            }
+            else
+            {
+                float x0 = MathF.Round(band.X * scaleX);
+                float y0 = MathF.Round(band.Y * scaleY);
+                float x1 = MathF.Round((band.X + band.Width) * scaleX);
+                float y1 = MathF.Round((band.Y + band.Height) * scaleY);
+                _baseX = x0;
+                _baseY = y0;
+                _baseW = MathF.Max(1f, x1 - x0);
+                _baseH = MathF.Max(1f, y1 - y0);
+            }
             float targetY = computeTargetY(_baseY, _baseH);
 
             // Posição e tamanho configurados ANTES do swap enquanto o slot ativo permanece 100% visível (Opacity=1).
@@ -2367,7 +2382,23 @@ public sealed class PlayerOverlayView : View
             _isVisible = true;
             _pendingIndex = stagingIdx;
 
-            stagingView.ResourceUrl = nextImageUrl.ToString();
+            // ImageMap explícito garante PremultipliedAlpha=true em CADA troca de visual no DALi
+            // (evita double-premultiplication de alpha em bordas/máscaras semi-transparentes e fontes finas!)
+            using var visualMap = new PropertyMap();
+            using var pvType = new PropertyValue((int)Visual.Type.Image);
+            using var pvUrl = new PropertyValue(nextImageUrl.ToString());
+            using var pvFit = new PropertyValue((int)FittingModeType.ScaleToFill);
+            using var pvSample = new PropertyValue((int)SamplingModeType.Linear);
+            using var pvSync = new PropertyValue(true);
+            using var pvPremul = new PropertyValue(true);
+            visualMap.Add(Visual.Property.Type, pvType);
+            visualMap.Add(ImageVisualProperty.URL, pvUrl);
+            visualMap.Add(ImageVisualProperty.FittingMode, pvFit);
+            visualMap.Add(ImageVisualProperty.SamplingMode, pvSample);
+            visualMap.Add(ImageVisualProperty.SynchronousLoading, pvSync);
+            visualMap.Add(Visual.Property.PremultipliedAlpha, pvPremul);
+            stagingView.Image = visualMap;
+            stagingView.PreMultipliedAlpha = true;
 
             if (_pendingIndex == stagingIdx && _swapGen == gen && stagingView.IsResourceReady())
             {

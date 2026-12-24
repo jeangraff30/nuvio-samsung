@@ -2,6 +2,10 @@
 #include <stdlib.h>
 #include <string.h>
 #include <ass/ass.h>
+#if defined(__ARM_NEON) || defined(__ARM_NEON__)
+#include <arm_neon.h>
+#define NUVIO_HAVE_NEON 1
+#endif
 
 #if defined(__GNUC__) || defined(__clang__)
 #define NUVIO_API __attribute__((visibility("default")))
@@ -68,6 +72,14 @@ static inline uint32_t mul255(uint32_t a, uint32_t b) {
     return (t + (t >> 8)) >> 8;
 }
 
+#ifdef NUVIO_HAVE_NEON
+/* Bit-exact vectorized (a * b + 127) / 255 for 8 lanes in [0..255] with zero overflow */
+static inline uint16x8_t vmul255_u16(uint16x8_t a, uint16x8_t b) {
+    uint16x8_t t = vaddq_u16(vmulq_u16(a, b), vdupq_n_u16(128));
+    return vshrq_n_u16(vaddq_u16(t, vshrq_n_u16(t, 8)), 8);
+}
+#endif
+
 static void clear_rect(uint8_t* rgba, int stride_px, int x, int y, int w, int h) {
     if (!rgba || w <= 0 || h <= 0) return;
     size_t row_bytes = (size_t)w * 4u;
@@ -131,11 +143,51 @@ static void blend_ass_image_premul(NuvioAssContext* ctx, const ASS_Image* img) {
         const uint8_t b_sg = (uint8_t)sg;
         const uint8_t b_sb = (uint8_t)sb;
         const uint32_t packed_opaque = sr | (sg << 8) | (sb << 16) | 0xFF000000u;
+#ifdef NUVIO_HAVE_NEON
+        const uint32x4_t v_packed4 = vdupq_n_u32(packed_opaque);
+        const uint16x8_t v_sr16 = vdupq_n_u16((uint16_t)sr);
+        const uint16x8_t v_sg16 = vdupq_n_u16((uint16_t)sg);
+        const uint16x8_t v_sb16 = vdupq_n_u16((uint16_t)sb);
+        const uint16x8_t v_255 = vdupq_n_u16(255);
+#endif
 
         for (int row = 0; row < h; row++) {
             const uint8_t* src_row = img->bitmap + (size_t)(src_y + row) * (size_t)img->stride + (size_t)src_x;
             uint8_t* dst_row = ctx->rgba + (((size_t)(dst_y + row) * (size_t)ctx->width + (size_t)dst_x) * 4u);
             int col = 0;
+
+#ifdef NUVIO_HAVE_NEON
+            for (; col + 8 <= w; col += 8) {
+                uint64_t k8;
+                memcpy(&k8, src_row + col, 8);
+                if (k8 == 0ull) continue;
+
+                uint8_t* px8 = dst_row + (size_t)col * 4u;
+                if (k8 == 0xFFFFFFFFFFFFFFFFull) {
+                    /* Solid 8-pixel interior run: two 128-bit NEON stores, zero reads/math */
+                    uint32_t* d32 = (uint32_t*)px8;
+                    vst1q_u32(d32, v_packed4);
+                    vst1q_u32(d32 + 4, v_packed4);
+                    continue;
+                }
+
+                uint8x8_t kv = vld1_u8(src_row + col);
+                uint16x8_t k16 = vmovl_u8(kv);
+                uint16x8_t inv16 = vsubq_u16(v_255, k16);
+                uint8x8x4_t dst = vld4_u8(px8);
+
+                uint16x8_t r = vaddq_u16(vmul255_u16(v_sr16, k16), vmul255_u16(vmovl_u8(dst.val[0]), inv16));
+                uint16x8_t g = vaddq_u16(vmul255_u16(v_sg16, k16), vmul255_u16(vmovl_u8(dst.val[1]), inv16));
+                uint16x8_t b = vaddq_u16(vmul255_u16(v_sb16, k16), vmul255_u16(vmovl_u8(dst.val[2]), inv16));
+                uint16x8_t a = vaddq_u16(k16, vmul255_u16(vmovl_u8(dst.val[3]), inv16));
+
+                dst.val[0] = vqmovn_u16(r);
+                dst.val[1] = vqmovn_u16(g);
+                dst.val[2] = vqmovn_u16(b);
+                dst.val[3] = vqmovn_u16(a);
+                vst4_u8(px8, dst);
+            }
+#endif
 
             for (; col + 4 <= w; col += 4) {
                 uint32_t k4;
@@ -228,11 +280,43 @@ static void blend_ass_image_premul(NuvioAssContext* ctx, const ASS_Image* img) {
     uint32_t full_pg = mul255(sg, sa);
     uint32_t full_pb = mul255(sb, sa);
     uint32_t full_inv_a = 255u - sa;
+#ifdef NUVIO_HAVE_NEON
+    const uint16x8_t v_sr16 = vdupq_n_u16((uint16_t)sr);
+    const uint16x8_t v_sg16 = vdupq_n_u16((uint16_t)sg);
+    const uint16x8_t v_sb16 = vdupq_n_u16((uint16_t)sb);
+    const uint16x8_t v_sa16 = vdupq_n_u16((uint16_t)sa);
+    const uint16x8_t v_255 = vdupq_n_u16(255);
+#endif
 
     for (int row = 0; row < h; row++) {
         const uint8_t* src_row = img->bitmap + (size_t)(src_y + row) * (size_t)img->stride + (size_t)src_x;
         uint8_t* dst_row = ctx->rgba + (((size_t)(dst_y + row) * (size_t)ctx->width + (size_t)dst_x) * 4u);
         int col = 0;
+
+#ifdef NUVIO_HAVE_NEON
+        for (; col + 8 <= w; col += 8) {
+            uint64_t k8;
+            memcpy(&k8, src_row + col, 8);
+            if (k8 == 0ull) continue;
+
+            uint8_t* px8 = dst_row + (size_t)col * 4u;
+            uint8x8_t kv = vld1_u8(src_row + col);
+            uint16x8_t a16 = vmul255_u16(vmovl_u8(kv), v_sa16);
+            uint16x8_t inv16 = vsubq_u16(v_255, a16);
+            uint8x8x4_t dst = vld4_u8(px8);
+
+            uint16x8_t r = vaddq_u16(vmul255_u16(v_sr16, a16), vmul255_u16(vmovl_u8(dst.val[0]), inv16));
+            uint16x8_t g = vaddq_u16(vmul255_u16(v_sg16, a16), vmul255_u16(vmovl_u8(dst.val[1]), inv16));
+            uint16x8_t b = vaddq_u16(vmul255_u16(v_sb16, a16), vmul255_u16(vmovl_u8(dst.val[2]), inv16));
+            uint16x8_t a = vaddq_u16(a16, vmul255_u16(vmovl_u8(dst.val[3]), inv16));
+
+            dst.val[0] = vqmovn_u16(r);
+            dst.val[1] = vqmovn_u16(g);
+            dst.val[2] = vqmovn_u16(b);
+            dst.val[3] = vqmovn_u16(a);
+            vst4_u8(px8, dst);
+        }
+#endif
 
         for (; col + 4 <= w; col += 4) {
             uint32_t k4;
@@ -384,7 +468,9 @@ NUVIO_API void* nuvio_ass_create(int width, int height) {
     }
 
     ass_set_shaper(ctx->renderer, ASS_SHAPING_COMPLEX);
-    ass_set_hinting(ctx->renderer, ASS_HINTING_LIGHT);
+    /* ASS_HINTING_NONE (mpv/libass standard): avoids grid-fitting distortion on thin
+     * perspective-tilted typesetting fonts AND unlocks 256pt outline cache reuse across scales */
+    ass_set_hinting(ctx->renderer, ASS_HINTING_NONE);
     ass_set_frame_size(ctx->renderer, width, height);
     ass_set_storage_size(ctx->renderer, width, height);
     /* Generous glyph & bitmap cache (matches nuvio-native-legacy 32MB bitmap limit) to prevent
@@ -418,6 +504,9 @@ NUVIO_API int nuvio_ass_set_frame_size(void* handle, int width, int height) {
 
     clear_prev_rects(ctx);
     reset_cur_rects(ctx);
+    if (ctx->rgba) {
+        memset(ctx->rgba, 0, (size_t)ctx->max_width * (size_t)ctx->max_height * 4u);
+    }
     ctx->width = width;
     ctx->height = height;
     ctx->force_redraw = 1;
@@ -691,6 +780,16 @@ NUVIO_API int nuvio_ass_render_bands(
         }
 
         if (b0_x1 > b0_x0 && b0_y1 > b0_y0 && b1_x1 > b1_x0 && b1_y1 > b1_y0) {
+            /* 1px transparent safety pad avoids GL_CLAMP_TO_EDGE bleeding when GPU scales bands */
+            if (b0_x0 > 0) b0_x0--;
+            if (b0_y0 > 0) b0_y0--;
+            if (b0_x1 < ctx->width)  b0_x1++;
+            if (b0_y1 < ctx->height) b0_y1++;
+            if (b1_x0 > 0) b1_x0--;
+            if (b1_y0 > 0) b1_y0--;
+            if (b1_x1 < ctx->width)  b1_x1++;
+            if (b1_y1 < ctx->height) b1_y1++;
+
             ctx->cur_rects[0].x = b0_x0;
             ctx->cur_rects[0].y = b0_y0;
             ctx->cur_rects[0].w = b0_x1 - b0_x0;
@@ -712,6 +811,12 @@ NUVIO_API int nuvio_ass_render_bands(
             return 1;
         }
     }
+
+    /* 1px transparent safety pad avoids GL_CLAMP_TO_EDGE bleeding when GPU scales bands */
+    if (min_x > 0) min_x--;
+    if (min_y > 0) min_y--;
+    if (max_x < ctx->width)  max_x++;
+    if (max_y < ctx->height) max_y++;
 
     ctx->cur_rects[0].x = min_x;
     ctx->cur_rects[0].y = min_y;

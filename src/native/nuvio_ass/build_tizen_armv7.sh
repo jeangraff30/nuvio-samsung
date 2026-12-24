@@ -28,7 +28,7 @@ export CXX=arm-linux-gnueabi-g++
 export AR=arm-linux-gnueabi-ar
 export RANLIB=arm-linux-gnueabi-ranlib
 export STRIP=arm-linux-gnueabi-strip
-export CFLAGS="-O2 -fPIC -march=armv7-a -mfpu=neon -mfloat-abi=softfp"
+export CFLAGS="-O3 -ftree-vectorize -fPIC -march=armv7-a -mfpu=neon -mfloat-abi=softfp"
 export CXXFLAGS="${CFLAGS}"
 export PKG_CONFIG_LIBDIR="${PREFIX}/lib/pkgconfig:${PREFIX}/lib/arm-linux-gnueabi/pkgconfig"
 export PKG_CONFIG_PATH="${PKG_CONFIG_LIBDIR}"
@@ -49,8 +49,8 @@ cpu = 'armv7-a'
 endian = 'little'
 
 [built-in options]
-c_args = ['-O2', '-fPIC', '-march=armv7-a', '-mfpu=neon', '-mfloat-abi=softfp']
-cpp_args = ['-O2', '-fPIC', '-march=armv7-a', '-mfpu=neon', '-mfloat-abi=softfp']
+c_args = ['-O3', '-ftree-vectorize', '-fPIC', '-march=armv7-a', '-mfpu=neon', '-mfloat-abi=softfp']
+cpp_args = ['-O3', '-ftree-vectorize', '-fPIC', '-march=armv7-a', '-mfpu=neon', '-mfloat-abi=softfp']
 EOF
 
 download_extract() {
@@ -126,7 +126,7 @@ fi
 
 # 5. Compila wrapper em C puro e linka libnuvio_ass.so autocontida (softfp ARMv7 + NEON)
 echo "==> Compilando nuvio_ass.c e linkando ${OUT_SO} (softfp)..."
-${CC} -c -fPIC -O3 -march=armv7-a -mfpu=neon -mfloat-abi=softfp \
+${CC} -c -fPIC -O3 -ftree-vectorize -march=armv7-a -mfpu=neon -mfloat-abi=softfp \
     -fvisibility=hidden \
     -I"${PREFIX}/include" \
     "${SCRIPT_DIR}/nuvio_ass.c" \
