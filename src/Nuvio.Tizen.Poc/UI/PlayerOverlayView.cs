@@ -2277,10 +2277,14 @@ public sealed class PlayerOverlayView : View
     private sealed class LibassBandSlotPair
     {
         private const int RetireQueueDepth = 6;
+        private const int MinRetireQueueDepth = 2;
+        private const long MaxRetireQueueBytes = 12L * 1024 * 1024; // limita fila de descarte a 12 MB em frames full-screen
         private readonly ImageView[] _views = new ImageView[2];
         private readonly ImageUrl?[] _urls = new ImageUrl?[2];
         private readonly PixelData?[] _datas = new PixelData?[2];
-        private readonly Queue<(ImageUrl Url, PixelData Data)> _retireQueue = new();
+        private readonly int[] _slotBytes = new int[2];
+        private readonly Queue<(ImageUrl Url, PixelData Data, int Bytes)> _retireQueue = new();
+        private long _retireBytes;
 
         private int _activeIndex = -1;
         private int _pendingIndex = -1;
@@ -2335,13 +2339,16 @@ public sealed class PlayerOverlayView : View
             int stagingIdx = _activeIndex == 0 ? 1 : 0;
             var stagingView = _views[stagingIdx];
 
-            // Retire previous texture owned by staging slot into 6-frame ring (never dispose immediately!)
+            // Retire previous texture owned by staging slot into byte-bounded ring (never dispose immediately!)
             if (_urls[stagingIdx] is { } oldUrl && _datas[stagingIdx] is { } oldData)
             {
-                _retireQueue.Enqueue((oldUrl, oldData));
+                int oldBytes = _slotBytes[stagingIdx];
+                _retireQueue.Enqueue((oldUrl, oldData, oldBytes));
+                _retireBytes += oldBytes;
             }
             _urls[stagingIdx] = nextImageUrl;
             _datas[stagingIdx] = nextPixelData;
+            _slotBytes[stagingIdx] = expectedBytes;
 
             _baseX = MathF.Round(band.X * scaleX);
             _baseY = MathF.Round(band.Y * scaleY);
@@ -2428,19 +2435,24 @@ public sealed class PlayerOverlayView : View
                 _views[i].Hide();
                 if (_urls[i] is { } u && _datas[i] is { } d)
                 {
-                    _retireQueue.Enqueue((u, d));
+                    int b = _slotBytes[i];
+                    _retireQueue.Enqueue((u, d, b));
+                    _retireBytes += b;
                 }
                 _urls[i] = null;
                 _datas[i] = null;
+                _slotBytes[i] = 0;
             }
             DrainRetireQueue(0);
         }
 
         private void DrainRetireQueue(int keepCount)
         {
-            while (_retireQueue.Count > keepCount)
+            while (_retireQueue.Count > keepCount ||
+                   (keepCount > 0 && _retireQueue.Count > MinRetireQueueDepth && _retireBytes > MaxRetireQueueBytes))
             {
-                var (u, d) = _retireQueue.Dequeue();
+                var (u, d, b) = _retireQueue.Dequeue();
+                _retireBytes = Math.Max(0, _retireBytes - b);
                 try { u.Dispose(); } catch { }
                 try { d.Dispose(); } catch { }
             }

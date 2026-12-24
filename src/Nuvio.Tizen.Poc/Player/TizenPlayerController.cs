@@ -142,6 +142,7 @@ public sealed class TizenPlayerController : IDisposable
     private long _libassLastRenderedMs;
     private double _libassClockRateFactor = 1.0;
     private bool _libassClockInitialized;
+    private double _libassEmaRenderMs;
     private readonly SubtitleFileCache _subtitleFileCache = new();
     private readonly List<SubtitleAutoSync.ObservedCue> _observedEmbeddedCues = new();
     private string? _openSubtitlesHash;
@@ -3864,6 +3865,10 @@ public sealed class TizenPlayerController : IDisposable
         double statsSumMs = 0;
         double statsMaxMs = 0;
         string statsLastDesc = "-";
+        int consecutiveHeavyFrames = 0;
+        long calmSinceTicks = 0;
+        const int HeavyCanvasWidth = 960;
+        const int HeavyCanvasHeight = 540;
 
         while (!_disposed)
         {
@@ -3899,6 +3904,66 @@ public sealed class TizenPlayerController : IDisposable
                 var frame = _libass.RenderFrame(renderTimeMs);
                 double renderMs = frame.RenderMs;
                 long frameEndTicks = Environment.TickCount64;
+
+                // Atualiza média exponencial de latência para compensação de avanço (lead) em placas/celulares em movimento
+                if (frame.Changed)
+                {
+                    _libassEmaRenderMs = _libassEmaRenderMs <= 0.1
+                        ? renderMs
+                        : (_libassEmaRenderMs * 0.65) + (renderMs * 0.35);
+
+                    // Escalonamento inteligente com histerese APENAS para typesetting extremo de tela cheia (>120ms,
+                    // ex.: telas de celular com \p1 em Kaguya-sama cobrindo 1920x870): reduz para 960x540 (4x menos
+                    // pixels, mantendo storage_size real + ScaleToFill 100% proporcional) e volta a 1080p após 3,5s calmos!
+                    if (renderMs >= 120.0 && frame.CanvasWidth > HeavyCanvasWidth)
+                    {
+                        consecutiveHeavyFrames++;
+                        calmSinceTicks = 0;
+                        if (consecutiveHeavyFrames >= 2)
+                        {
+                            if (_libass.SetActiveCanvasSize(HeavyCanvasWidth, HeavyCanvasHeight))
+                            {
+                                NuvioDiagnosticsLog.Write("SUB", $"libass modo pesado ativado ({HeavyCanvasWidth}x{HeavyCanvasHeight} escalado) após {renderMs:0.0}ms");
+                            }
+                            consecutiveHeavyFrames = 0;
+                        }
+                    }
+                    else
+                    {
+                        consecutiveHeavyFrames = 0;
+                        if (frame.CanvasWidth < LibassNativeRenderer.DefaultCanvasWidth)
+                        {
+                            if (!frame.HasImage || renderMs < 25.0)
+                            {
+                                if (calmSinceTicks == 0) calmSinceTicks = frameEndTicks;
+                                else if (frameEndTicks - calmSinceTicks >= 3500)
+                                {
+                                    if (_libass.SetActiveCanvasSize(LibassNativeRenderer.DefaultCanvasWidth, LibassNativeRenderer.DefaultCanvasHeight))
+                                    {
+                                        NuvioDiagnosticsLog.Write("SUB", "libass restaurado para 1920x1080");
+                                    }
+                                    calmSinceTicks = 0;
+                                }
+                            }
+                            else
+                            {
+                                calmSinceTicks = 0;
+                            }
+                        }
+                    }
+                }
+                else if (_libass.CanvasWidth < LibassNativeRenderer.DefaultCanvasWidth)
+                {
+                    if (calmSinceTicks == 0) calmSinceTicks = frameEndTicks;
+                    else if (frameEndTicks - calmSinceTicks >= 3500)
+                    {
+                        if (_libass.SetActiveCanvasSize(LibassNativeRenderer.DefaultCanvasWidth, LibassNativeRenderer.DefaultCanvasHeight))
+                        {
+                            NuvioDiagnosticsLog.Write("SUB", "libass restaurado para 1920x1080");
+                        }
+                        calmSinceTicks = 0;
+                    }
+                }
 
                 // Cadência medida a partir do INÍCIO do frame (evita somar renderMs + sleep e cair para 6-10 FPS):
                 // - ~31 FPS (32 ms/frame) durante animações/karaokê (mais fluido que 23.976 FPS do anime)
@@ -3968,6 +4033,7 @@ public sealed class TizenPlayerController : IDisposable
         _libassClockTicks = Environment.TickCount64;
         _libassLastRenderedMs = clamped;
         _libassClockRateFactor = 1.0;
+        _libassEmaRenderMs = 0.0;
         _libassClockInitialized = true;
     }
 
@@ -4045,7 +4111,11 @@ public sealed class TizenPlayerController : IDisposable
         if (useInterpolatedTime && _libassClockInitialized)
         {
             double smoothMs = AdvanceLibassClockInternal(now);
-            basePosMs = Math.Max(_libassLastRenderedMs, (long)Math.Round(smoothMs));
+            // Compensa a latência de rasterização/upload (lead) para que placas/telas em movimento
+            // (ex.: celular em Kaguya-sama) pousem alinhadas ao quadro de vídeo exibido na tela!
+            double ema = _libassEmaRenderMs;
+            long leadMs = ema > 28.0 ? Math.Clamp((long)Math.Round(ema * 0.70), 0L, 110L) : 0L;
+            basePosMs = Math.Max(_libassLastRenderedMs, (long)Math.Round(smoothMs) + leadMs);
             _libassLastRenderedMs = basePosMs;
         }
         else

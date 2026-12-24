@@ -126,7 +126,7 @@ fi
 
 # 5. Compila wrapper em C puro e linka libnuvio_ass.so autocontida (softfp ARMv7 + NEON)
 echo "==> Compilando nuvio_ass.c e linkando ${OUT_SO} (softfp)..."
-${CC} -c -fPIC -O2 -march=armv7-a -mfpu=neon -mfloat-abi=softfp \
+${CC} -c -fPIC -O3 -march=armv7-a -mfpu=neon -mfloat-abi=softfp \
     -fvisibility=hidden \
     -I"${PREFIX}/include" \
     "${SCRIPT_DIR}/nuvio_ass.c" \

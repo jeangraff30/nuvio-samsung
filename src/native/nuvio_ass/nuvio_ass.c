@@ -97,7 +97,8 @@ static void reset_cur_rects(NuvioAssContext* ctx) {
 }
 
 /*
- * Fast Porter-Duff Source-Over directly in PREMULTIPLIED RGBA8888 (zero divisions per pixel).
+ * Fast Porter-Duff Source-Over directly in PREMULTIPLIED RGBA8888 (zero divisions per pixel,
+ * 4-pixel SWAR skip for empty runs and opaque-interior fast path for dense \p1 vector typesetting).
  * Output is ready for DALi ImageView(PreMultipliedAlpha = true) with zero C# post-processing.
  */
 static void blend_ass_image_premul(NuvioAssContext* ctx, const ASS_Image* img) {
@@ -124,7 +125,105 @@ static void blend_ass_image_premul(NuvioAssContext* ctx, const ASS_Image* img) {
     uint32_t sa = 255u - (c & 0xFFu);
     if (sa == 0u) return;
 
-    /* Precompute full-coverage premultiplied RGB for interior glyph pixels (k == 255) */
+    if (sa == 255u) {
+        /* Fast path for fully opaque layers (90%+ of \p1 vector drawings & solid text interiors) */
+        const uint8_t b_sr = (uint8_t)sr;
+        const uint8_t b_sg = (uint8_t)sg;
+        const uint8_t b_sb = (uint8_t)sb;
+        const uint32_t packed_opaque = sr | (sg << 8) | (sb << 16) | 0xFF000000u;
+
+        for (int row = 0; row < h; row++) {
+            const uint8_t* src_row = img->bitmap + (size_t)(src_y + row) * (size_t)img->stride + (size_t)src_x;
+            uint8_t* dst_row = ctx->rgba + (((size_t)(dst_y + row) * (size_t)ctx->width + (size_t)dst_x) * 4u);
+            int col = 0;
+
+            for (; col + 4 <= w; col += 4) {
+                uint32_t k4;
+                memcpy(&k4, src_row + col, 4);
+                if (k4 == 0u) continue;
+
+                uint8_t* px4 = dst_row + (size_t)col * 4u;
+                if (k4 == 0xFFFFFFFFu) {
+                    /* Solid 4-pixel interior run: zero math, zero dst reads */
+                    uint32_t* d32 = (uint32_t*)px4;
+                    d32[0] = packed_opaque;
+                    d32[1] = packed_opaque;
+                    d32[2] = packed_opaque;
+                    d32[3] = packed_opaque;
+                    continue;
+                }
+
+                for (int sub = 0; sub < 4; sub++) {
+                    uint32_t k = src_row[col + sub];
+                    if (k == 0u) continue;
+                    uint8_t* px = px4 + (size_t)sub * 4u;
+                    if (k == 255u) {
+                        px[0] = b_sr;
+                        px[1] = b_sg;
+                        px[2] = b_sb;
+                        px[3] = 255u;
+                        continue;
+                    }
+                    uint32_t da = px[3];
+                    uint32_t pr = mul255(sr, k);
+                    uint32_t pg = mul255(sg, k);
+                    uint32_t pb = mul255(sb, k);
+                    if (da == 0u) {
+                        px[0] = (uint8_t)pr;
+                        px[1] = (uint8_t)pg;
+                        px[2] = (uint8_t)pb;
+                        px[3] = (uint8_t)k;
+                    } else {
+                        uint32_t inv_a = 255u - k;
+                        uint32_t r = pr + mul255(px[0], inv_a);
+                        uint32_t g = pg + mul255(px[1], inv_a);
+                        uint32_t b = pb + mul255(px[2], inv_a);
+                        uint32_t oa = k + mul255(da, inv_a);
+                        px[0] = (uint8_t)(r  > 255u ? 255u : r);
+                        px[1] = (uint8_t)(g  > 255u ? 255u : g);
+                        px[2] = (uint8_t)(b  > 255u ? 255u : b);
+                        px[3] = (uint8_t)(oa > 255u ? 255u : oa);
+                    }
+                }
+            }
+
+            for (; col < w; col++) {
+                uint32_t k = src_row[col];
+                if (k == 0u) continue;
+                uint8_t* px = dst_row + (size_t)col * 4u;
+                if (k == 255u) {
+                    px[0] = b_sr;
+                    px[1] = b_sg;
+                    px[2] = b_sb;
+                    px[3] = 255u;
+                    continue;
+                }
+                uint32_t da = px[3];
+                uint32_t pr = mul255(sr, k);
+                uint32_t pg = mul255(sg, k);
+                uint32_t pb = mul255(sb, k);
+                if (da == 0u) {
+                    px[0] = (uint8_t)pr;
+                    px[1] = (uint8_t)pg;
+                    px[2] = (uint8_t)pb;
+                    px[3] = (uint8_t)k;
+                } else {
+                    uint32_t inv_a = 255u - k;
+                    uint32_t r = pr + mul255(px[0], inv_a);
+                    uint32_t g = pg + mul255(px[1], inv_a);
+                    uint32_t b = pb + mul255(px[2], inv_a);
+                    uint32_t oa = k + mul255(da, inv_a);
+                    px[0] = (uint8_t)(r  > 255u ? 255u : r);
+                    px[1] = (uint8_t)(g  > 255u ? 255u : g);
+                    px[2] = (uint8_t)(b  > 255u ? 255u : b);
+                    px[3] = (uint8_t)(oa > 255u ? 255u : oa);
+                }
+            }
+        }
+        return;
+    }
+
+    /* Precompute full-coverage premultiplied RGB for semi-transparent layers (shadows, blurs, fades) */
     uint32_t full_pr = mul255(sr, sa);
     uint32_t full_pg = mul255(sg, sa);
     uint32_t full_pb = mul255(sb, sa);
@@ -133,8 +232,62 @@ static void blend_ass_image_premul(NuvioAssContext* ctx, const ASS_Image* img) {
     for (int row = 0; row < h; row++) {
         const uint8_t* src_row = img->bitmap + (size_t)(src_y + row) * (size_t)img->stride + (size_t)src_x;
         uint8_t* dst_row = ctx->rgba + (((size_t)(dst_y + row) * (size_t)ctx->width + (size_t)dst_x) * 4u);
+        int col = 0;
 
-        for (int col = 0; col < w; col++) {
+        for (; col + 4 <= w; col += 4) {
+            uint32_t k4;
+            memcpy(&k4, src_row + col, 4);
+            if (k4 == 0u) continue;
+
+            uint8_t* px4 = dst_row + (size_t)col * 4u;
+            for (int sub = 0; sub < 4; sub++) {
+                uint32_t k = src_row[col + sub];
+                if (k == 0u) continue;
+                uint8_t* px = px4 + (size_t)sub * 4u;
+                uint32_t da = px[3];
+                if (k == 255u) {
+                    if (da == 0u) {
+                        px[0] = (uint8_t)full_pr;
+                        px[1] = (uint8_t)full_pg;
+                        px[2] = (uint8_t)full_pb;
+                        px[3] = (uint8_t)sa;
+                    } else {
+                        uint32_t r = full_pr + mul255(px[0], full_inv_a);
+                        uint32_t g = full_pg + mul255(px[1], full_inv_a);
+                        uint32_t b = full_pb + mul255(px[2], full_inv_a);
+                        uint32_t a = sa      + mul255(da,    full_inv_a);
+                        px[0] = (uint8_t)(r > 255u ? 255u : r);
+                        px[1] = (uint8_t)(g > 255u ? 255u : g);
+                        px[2] = (uint8_t)(b > 255u ? 255u : b);
+                        px[3] = (uint8_t)(a > 255u ? 255u : a);
+                    }
+                    continue;
+                }
+                uint32_t a = mul255(k, sa);
+                if (a == 0u) continue;
+                uint32_t pr = mul255(sr, a);
+                uint32_t pg = mul255(sg, a);
+                uint32_t pb = mul255(sb, a);
+                if (da == 0u) {
+                    px[0] = (uint8_t)pr;
+                    px[1] = (uint8_t)pg;
+                    px[2] = (uint8_t)pb;
+                    px[3] = (uint8_t)a;
+                } else {
+                    uint32_t inv_a = 255u - a;
+                    uint32_t r = pr + mul255(px[0], inv_a);
+                    uint32_t g = pg + mul255(px[1], inv_a);
+                    uint32_t b = pb + mul255(px[2], inv_a);
+                    uint32_t oa = a + mul255(da,    inv_a);
+                    px[0] = (uint8_t)(r  > 255u ? 255u : r);
+                    px[1] = (uint8_t)(g  > 255u ? 255u : g);
+                    px[2] = (uint8_t)(b  > 255u ? 255u : b);
+                    px[3] = (uint8_t)(oa > 255u ? 255u : oa);
+                }
+            }
+        }
+
+        for (; col < w; col++) {
             uint32_t k = src_row[col];
             if (k == 0u) continue;
 
@@ -142,7 +295,7 @@ static void blend_ass_image_premul(NuvioAssContext* ctx, const ASS_Image* img) {
             uint32_t da = px[3];
 
             if (k == 255u) {
-                if (sa == 255u || da == 0u) {
+                if (da == 0u) {
                     px[0] = (uint8_t)full_pr;
                     px[1] = (uint8_t)full_pg;
                     px[2] = (uint8_t)full_pb;
@@ -167,7 +320,7 @@ static void blend_ass_image_premul(NuvioAssContext* ctx, const ASS_Image* img) {
             uint32_t pg = mul255(sg, a);
             uint32_t pb = mul255(sb, a);
 
-            if (a == 255u || da == 0u) {
+            if (da == 0u) {
                 px[0] = (uint8_t)pr;
                 px[1] = (uint8_t)pg;
                 px[2] = (uint8_t)pb;
