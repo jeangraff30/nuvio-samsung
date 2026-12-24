@@ -814,6 +814,14 @@ public sealed class StremioAddonClient : IDisposable
                 var crHash = cr is null ? null : GetNullableStr(cr, "infoHash");
                 var crFileIdx = cr is null ? null : GetNullableInt(cr, "fileIdx");
                 var crFilename = cr is null ? null : GetNullableStr(cr, "filename");
+                if (videoSize is null or <= 0 && cr?["stream"]?["raw"] is JsonObject crRaw)
+                {
+                    videoSize = GetNullableLong(crRaw, "size");
+                    if (string.IsNullOrWhiteSpace(crFilename))
+                    {
+                        crFilename = GetNullableStr(crRaw, "filename") ?? GetNullableStr(crRaw, "torrentName");
+                    }
+                }
 
                 var subs = new List<ExternalSubtitleItem>();
                 if (obj["subtitles"] is JsonArray subArr)

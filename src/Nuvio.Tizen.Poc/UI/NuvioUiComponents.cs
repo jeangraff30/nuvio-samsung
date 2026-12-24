@@ -540,4 +540,204 @@ public static class NuvioUiComponents
         btn.Activated += (_, _) => onActivated();
         return btn;
     }
+
+    // ── Universal Nuvio Clean Technical Symbol Badges (4K, 1080p, WEB-DL, Dolby Vision, Dolby Atmos, CC, SDH, 5.1) ──
+
+    /// <summary>
+    /// Creates a crisp tvOS-style technical symbol badge matching the reference photo:
+    /// - filled=true (e.g. [4K], [1080p]): solid light rounded box with dark bold text (inverts cleanly on white focused cards)
+    /// - filled=false (e.g. [WEB-DL], [REMUX], [HDR10+], [HEVC], [5.1], [CC], [SDH]): clean rounded outline box with crisp bold text
+    /// Returns the badge View, its computed width, and a focus-state callback for card focus inversion.
+    /// </summary>
+    public static (View Badge, float Width, Action<bool> SetCardFocused) CreateTechSpecBadge(
+        string text,
+        float x,
+        float y,
+        bool filled = false,
+        Color? accentColor = null,
+        float height = 26f)
+    {
+        var label = text.Trim();
+        float pixelSize = label.Length >= 8 ? 13.5f : 14.5f;
+        float textW = EstimateBoldTextWidth(label, pixelSize);
+        float width = MathF.Max(height + 12f, MathF.Ceiling(textW) + 16f);
+
+        Color normalBg;
+        Color normalBorder;
+        Color normalFg;
+        float normalBorderW;
+
+        if (accentColor is { } ac)
+        {
+            normalBg = new Color(ac.R, ac.G, ac.B, 0.16f);
+            normalBorder = new Color(ac.R, ac.G, ac.B, 0.85f);
+            normalFg = ac;
+            normalBorderW = 1.2f;
+        }
+        else if (filled)
+        {
+            normalBg = new Color(1f, 1f, 1f, 0.88f);
+            normalBorder = Color.Transparent;
+            normalFg = NuvioThemeTokens.FromHex("#111113");
+            normalBorderW = 0f;
+        }
+        else
+        {
+            normalBg = Color.Transparent;
+            normalBorder = new Color(1f, 1f, 1f, 0.78f);
+            normalFg = new Color(1f, 1f, 1f, 0.94f);
+            normalBorderW = 1.4f;
+        }
+
+        var box = new View
+        {
+            Position = new Position(x, y),
+            Size = new Size(width, height),
+            BackgroundColor = normalBg,
+            CornerRadius = NuvioThemeTokens.UniformRadius(6f),
+            CornerRadiusPolicy = VisualTransformPolicyType.Absolute,
+            BorderlineWidth = normalBorderW,
+            BorderlineColor = normalBorder
+        };
+
+        var lbl = new TextLabel
+        {
+            Size = new Size(width, height),
+            Text = label,
+            FontFamily = NuvioThemeTokens.PrimaryFontFamily,
+            PixelSize = pixelSize,
+            TextColor = normalFg,
+            HorizontalAlignment = HorizontalAlignment.Center,
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        ApplyFontWeight(lbl, "extraBold");
+        box.Add(lbl);
+
+        void ApplyFocus(bool cardFocused)
+        {
+            if (accentColor is { } acFocus)
+            {
+                if (cardFocused)
+                {
+                    box.BackgroundColor = acFocus;
+                    box.BorderlineWidth = 0f;
+                    lbl.TextColor = Color.Black;
+                }
+                else
+                {
+                    box.BackgroundColor = normalBg;
+                    box.BorderlineWidth = normalBorderW;
+                    box.BorderlineColor = normalBorder;
+                    lbl.TextColor = acFocus;
+                }
+                return;
+            }
+
+            if (filled)
+            {
+                box.BackgroundColor = cardFocused ? NuvioThemeTokens.FromHex("#1C1C1E") : normalBg;
+                lbl.TextColor = cardFocused ? Color.White : normalFg;
+            }
+            else
+            {
+                box.BackgroundColor = Color.Transparent;
+                box.BorderlineColor = cardFocused ? NuvioThemeTokens.FromHex("#2C2C2E") : normalBorder;
+                lbl.TextColor = cardFocused ? NuvioThemeTokens.FromHex("#111113") : normalFg;
+            }
+        }
+
+        return (box, width, ApplyFocus);
+    }
+
+    private static string? _dolbyDoubleDSvgPath;
+
+    private static string EnsureDolbyDoubleDSvg()
+    {
+        if (!string.IsNullOrEmpty(_dolbyDoubleDSvgPath) && System.IO.File.Exists(_dolbyDoubleDSvgPath))
+        {
+            return _dolbyDoubleDSvgPath;
+        }
+        var path = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "nuvio_dolby_dd_mark.svg");
+        if (!System.IO.File.Exists(path))
+        {
+            const string svg =
+                "<svg xmlns='http://www.w3.org/2000/svg' width='22' height='14' viewBox='0 0 22 14'>" +
+                "<path d='M0 1 H5.4 C8.8 1 10.4 3.5 10.4 7 C10.4 10.5 8.8 13 5.4 13 H0 Z' fill='#FFFFFF'/>" +
+                "<path d='M22 1 H16.6 C13.2 1 11.6 3.5 11.6 7 C11.6 10.5 13.2 13 16.6 13 H22 Z' fill='#FFFFFF'/>" +
+                "</svg>";
+            System.IO.File.WriteAllText(path, svg);
+        }
+        _dolbyDoubleDSvgPath = path;
+        return path;
+    }
+
+    /// <summary>
+    /// Creates a crisp two-line monochrome Nuvio-style Dolby mark (SVG Double-D + "Dolby" over "VISION" or "ATMOS"),
+    /// inverting cleanly between white (unfocused) and black (focused card) with zero missing-glyph risk.
+    /// </summary>
+    public static (View Badge, float Width, Action<bool> SetCardFocused) CreateDolbyWordmarkBadge(
+        string subtitle,
+        float x,
+        float y,
+        float height = 28f)
+    {
+        const float width = 76f;
+        var host = new View
+        {
+            Position = new Position(x, y),
+            Size = new Size(width, height),
+            BackgroundColor = Color.Transparent
+        };
+
+        var normalColor = new Color(1f, 1f, 1f, 0.94f);
+        var focusedColor = NuvioThemeTokens.FromHex("#111113");
+
+        var ddIcon = new ImageView
+        {
+            Position = new Position(2, 2),
+            Size = new Size(19, 12),
+            ResourceUrl = EnsureDolbyDoubleDSvg(),
+            FittingMode = FittingModeType.ShrinkToFit,
+            Color = normalColor
+        };
+        host.Add(ddIcon);
+
+        var topLbl = new TextLabel
+        {
+            Position = new Position(23, 0),
+            Size = new Size(width - 23f, 15f),
+            Text = "Dolby",
+            FontFamily = NuvioThemeTokens.PrimaryFontFamily,
+            PixelSize = 14f,
+            TextColor = normalColor,
+            HorizontalAlignment = HorizontalAlignment.Begin,
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        ApplyFontWeight(topLbl, "extraBold");
+        host.Add(topLbl);
+
+        var subLbl = new TextLabel
+        {
+            Position = new Position(0, 14f),
+            Size = new Size(width, 13f),
+            Text = subtitle.ToUpperInvariant(),
+            FontFamily = NuvioThemeTokens.PrimaryFontFamily,
+            PixelSize = 10.5f,
+            TextColor = normalColor,
+            HorizontalAlignment = HorizontalAlignment.Center,
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        ApplyFontWeight(subLbl, "bold");
+        host.Add(subLbl);
+
+        void ApplyFocus(bool cardFocused)
+        {
+            var c = cardFocused ? focusedColor : normalColor;
+            ddIcon.Color = c;
+            topLbl.TextColor = c;
+            subLbl.TextColor = c;
+        }
+
+        return (host, width, ApplyFocus);
+    }
 }

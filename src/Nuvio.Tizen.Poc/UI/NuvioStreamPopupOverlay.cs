@@ -296,13 +296,13 @@ public sealed class NuvioStreamPopupOverlay : View
 
         var parts = new List<string>
         {
-            $"⚡ {_allStreams.Count} fontes ({cachedCount} prontas · {safeCount} TV OK)"
+            $"{_allStreams.Count} fontes ({cachedCount} prontas · {safeCount} TV OK)"
         };
-        if (ptCount > 0) parts.Add($"🇧🇷 {ptCount} PT/Dub");
+        if (ptCount > 0) parts.Add($"{ptCount} PT/Dub");
         if (_targetEpisode is > 0)
         {
             int exactCount = _allStreams.Count(s => StreamEpisodeMatcher.EvaluateStream(s, _targetSeason, _targetEpisode).Kind == EpisodeMatchKind.Match);
-            if (exactCount > 0) parts.Add($"✓ {exactCount} E{_targetEpisode.Value:00}");
+            if (exactCount > 0) parts.Add($"{exactCount} E{_targetEpisode.Value:00}");
         }
         if (_subtitlesCount > 0) parts.Add($"{_subtitlesCount} leg.");
 
@@ -322,13 +322,13 @@ public sealed class NuvioStreamPopupOverlay : View
         int countPt = _allStreams.Count(s => StreamEpisodeMatcher.EvaluateDisplayBadges(s, IsStreamMarkedFailed(s)).IsPortugueseOrDub);
         if (countPt > 0 && countPt < _allStreams.Count)
         {
-            filters.Add(("pt_dub", $"🇧🇷 PT / Dub ({countPt})"));
+            filters.Add(("pt_dub", $"PT / Dub ({countPt})"));
         }
 
         int countCached = _allStreams.Count(s => StreamEpisodeMatcher.EvaluateDisplayBadges(s, IsStreamMarkedFailed(s)).IsCachedOrInstant);
         if (countCached > 0 && countCached < _allStreams.Count)
         {
-            filters.Add(("cached", $"⚡ Em Cache ({countCached})"));
+            filters.Add(("cached", $"Em Cache ({countCached})"));
         }
 
         if (_targetEpisode is > 0)
@@ -336,18 +336,18 @@ public sealed class NuvioStreamPopupOverlay : View
             int countEpMatch = _allStreams.Count(s => StreamEpisodeMatcher.EvaluateStream(s, _targetSeason, _targetEpisode).Kind == EpisodeMatchKind.Match);
             if (countEpMatch > 0 && countEpMatch < _allStreams.Count)
             {
-                filters.Add(("ep_exact", $"✓ Só E{_targetEpisode.Value:00} ({countEpMatch})"));
+                filters.Add(("ep_exact", $"Só E{_targetEpisode.Value:00} ({countEpMatch})"));
             }
         }
 
         int count4k = _allStreams.Count(Is4kStream);
-        if (count4k > 0) filters.Add(("4k", $"4K UHD ({count4k})"));
+        if (count4k > 0) filters.Add(("4k", $"4K ({count4k})"));
 
         int count1080 = _allStreams.Count(Is1080Stream);
         if (count1080 > 0) filters.Add(("1080p", $"1080p ({count1080})"));
 
         int countSafe = _allStreams.Count(s => s.Compatibility.IsSafe);
-        if (countSafe > 0 && countSafe < _allStreams.Count) filters.Add(("safe", $"✓ TV OK ({countSafe})"));
+        if (countSafe > 0 && countSafe < _allStreams.Count) filters.Add(("safe", $"TV OK ({countSafe})"));
 
         foreach (var addonName in _allStreams.Select(s => s.AddonName).Where(a => !string.IsNullOrWhiteSpace(a)).Distinct(StringComparer.OrdinalIgnoreCase).Take(4))
         {
@@ -446,7 +446,7 @@ public sealed class NuvioStreamPopupOverlay : View
             bool isBestPick = i == 0 && stream.Compatibility.IsSafe && epEval.Kind != EpisodeMatchKind.Mismatch;
             var card = CreateNuvioStreamRow(stream, isBestPick, epEval);
             cards.Add(card);
-            _list.AddEntry(card, 102f, card);
+            _list.AddEntry(card, 118f, card);
         }
 
         // Strict 4-way focus trap inside the popup so Left/Right/Down NEVER escape to Home behind the scrim
@@ -475,49 +475,178 @@ public sealed class NuvioStreamPopupOverlay : View
     {
         bool isFailed = IsStreamMarkedFailed(stream);
         var badges = StreamEpisodeMatcher.EvaluateDisplayBadges(stream, isFailed);
+        var parsed = StreamMetadataParser.Parse(stream, isFailed);
         bool isMismatch = epEval.Kind == EpisodeMatchKind.Mismatch;
         bool isAlertRow = isMismatch || isFailed;
 
+        const float cardW = 1152f;
+        const float cardH = 118f;
         var card = new NuvioFocusableCard(
-            width: 1152f,
-            height: 102f,
-            normalBackground: isAlertRow ? NuvioThemeTokens.FromHex("#2C1A1A", 0.92f) : NuvioThemeTokens.Surface,
+            width: cardW,
+            height: cardH,
+            normalBackground: isAlertRow ? NuvioThemeTokens.FromHex("#2C1A1A", 0.92f) : new Color(1f, 1f, 1f, 0.08f),
             focusedBackground: NuvioThemeTokens.Accent,
             focusRingColor: Color.Transparent,
             cornerRadius: NuvioUiComponents.CardCornerRadius,
             focusedScale: 1.015f,
             borderless: true,
-            enableDepthShadow: true);
+            enableDepthShadow: false);
 
-        // Left Resolution Pill (Nuvio TV Info Blue for 4K, Secondary Charcoal for HD)
-        var resTag = DetectResolutionTag(stream);
-        var resBadge = new View
+        var focusInverters = new List<Action<bool>>();
+
+        // ── Linha 1: Nome limpo da mídia / release + selo de melhor escolha / alerta + tamanho & status à direita ──
+        var titlePrefix = isFailed
+            ? "FALHOU  ·  "
+            : (isBestPick && !isAlertRow
+                ? "★ MELHOR  ·  "
+                : (isMismatch && _targetEpisode is > 0 ? $"OUTRO EP (pedido E{_targetEpisode.Value:00})  ·  " : string.Empty));
+        var primaryLine = $"{titlePrefix}{parsed.CleanName}";
+
+        var primaryLbl = new TextLabel
         {
-            Position = new Position(18, 22),
-            Size = new Size(92, 58),
-            BackgroundColor = resTag == "4K"
-                ? NuvioThemeTokens.Info
-                : NuvioThemeTokens.Secondary,
-            CornerRadius = NuvioThemeTokens.UniformRadius(14f),
-            CornerRadiusPolicy = VisualTransformPolicyType.Absolute
-        };
-        var resLbl = new TextLabel
-        {
-            Size = new Size(92, 58),
-            Text = resTag,
+            Position = new Position(24, 12),
+            Size = new Size(810, 32),
+            Text = primaryLine,
             FontFamily = NuvioThemeTokens.PrimaryFontFamily,
             PixelSize = 22f,
-            TextColor = resTag == "4K" ? NuvioThemeTokens.Primary : NuvioThemeTokens.TextPrimary,
+            TextColor = isAlertRow ? NuvioThemeTokens.FromHex("#FF9F9A") : Color.White,
+            VerticalAlignment = VerticalAlignment.Center,
+            Ellipsis = true
+        };
+        NuvioUiComponents.ApplyFontWeight(primaryLbl, "extraBold");
+        card.Add(primaryLbl);
+
+        // Tamanho do arquivo limpo ao lado do status (ex.: 14.2 GB)
+        TextLabel? sizeLbl = null;
+        if (parsed.FileSizeBytes is > 0)
+        {
+            sizeLbl = new TextLabel
+            {
+                Position = new Position(842, 13),
+                Size = new Size(118, 30),
+                Text = StreamMetadataParser.FormatBytes(parsed.FileSizeBytes.Value),
+                FontFamily = NuvioThemeTokens.PrimaryFontFamily,
+                PixelSize = 18f,
+                TextColor = new Color(1f, 1f, 1f, 0.86f),
+                HorizontalAlignment = HorizontalAlignment.End,
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            NuvioUiComponents.ApplyFontWeight(sizeLbl, "bold");
+            card.Add(sizeLbl);
+        }
+
+        // Status à direita (Em Cache / Usenet / Online / Baixar / Offline / Ep. Errado)
+        string rightText;
+        string rightHex;
+        if (isFailed)
+        {
+            rightText = "Offline";
+            rightHex = "#FF453A";
+        }
+        else if (isMismatch)
+        {
+            rightText = "Ep. Errado";
+            rightHex = "#FF453A";
+        }
+        else
+        {
+            rightText = badges.Availability switch
+            {
+                StreamEpisodeMatcher.StreamAvailabilityKind.Cached => "Em Cache",
+                StreamEpisodeMatcher.StreamAvailabilityKind.Usenet => "Usenet",
+                StreamEpisodeMatcher.StreamAvailabilityKind.Direct => "Online",
+                StreamEpisodeMatcher.StreamAvailabilityKind.Uncached => "Debrid",
+                _ => "P2P"
+            };
+            rightHex = badges.AvailabilityColorHex;
+        }
+
+        var rightColor = NuvioThemeTokens.FromHex(rightHex);
+        var rightBgNormal = NuvioThemeTokens.FromHex(rightHex, 0.18f);
+        var rightBadge = new View
+        {
+            Position = new Position(974, 14),
+            Size = new Size(154, 34),
+            BackgroundColor = rightBgNormal,
+            CornerRadius = NuvioThemeTokens.UniformRadius(17f),
+            CornerRadiusPolicy = VisualTransformPolicyType.Absolute,
+            BorderlineWidth = 1f,
+            BorderlineColor = rightColor
+        };
+        var rightLbl = new TextLabel
+        {
+            Size = new Size(154, 34),
+            Text = rightText,
+            FontFamily = NuvioThemeTokens.PrimaryFontFamily,
+            PixelSize = 15.5f,
+            TextColor = rightColor,
             HorizontalAlignment = HorizontalAlignment.Center,
             VerticalAlignment = VerticalAlignment.Center
         };
-        NuvioUiComponents.ApplyFontWeight(resLbl, "bold");
-        resBadge.Add(resLbl);
-        card.Add(resBadge);
+        NuvioUiComponents.ApplyFontWeight(rightLbl, "bold");
+        rightBadge.Add(rightLbl);
+        card.Add(rightBadge);
 
-        float nextX = 122f;
+        // ── Linha 2: Símbolos técnicos limpos estilo Nuvio (4K, Dolby VISION, Dolby ATMOS, WEB-DL, HEVC, 5.1, PT-BR, CC, SDH) ──
+        float badgeX = 24f;
+        const float badgeY = 50f;
+        const float badgeGap = 8f;
+        const float maxBadgeRight = 1126f;
 
-        // Optional Episode Match / Mismatch Pill right next to Resolution
+        void TryAddSpecBadge(string text, bool filled = false, Color? accent = null)
+        {
+            if (string.IsNullOrWhiteSpace(text) || badgeX >= maxBadgeRight - 44f) return;
+            var (view, w, onFocus) = NuvioUiComponents.CreateTechSpecBadge(text, badgeX, badgeY, filled: filled, accentColor: accent, height: 26f);
+            if (badgeX + w > maxBadgeRight)
+            {
+                view.Dispose();
+                return;
+            }
+            card.Add(view);
+            focusInverters.Add(onFocus);
+            badgeX += w + badgeGap;
+        }
+
+        void TryAddDolbyBadge(string sub)
+        {
+            if (badgeX + 76f > maxBadgeRight) return;
+            var (view, w, onFocus) = NuvioUiComponents.CreateDolbyWordmarkBadge(sub, badgeX, badgeY - 1f, height: 28f);
+            card.Add(view);
+            focusInverters.Add(onFocus);
+            badgeX += w + badgeGap;
+        }
+
+        // 1. Resolução em caixa preenchida limpa (igual [4K] da foto)
+        var resTag = parsed.Resolution ?? DetectResolutionTag(stream);
+        TryAddSpecBadge(resTag, filled: true);
+
+        // 2. Dolby Vision & HDR (exatamente como na foto!)
+        if (parsed.HasDolbyVision) TryAddDolbyBadge("VISION");
+        if (!string.IsNullOrWhiteSpace(parsed.HdrFormat)) TryAddSpecBadge(parsed.HdrFormat!);
+
+        // 3. Qualidade / origem (WEB-DL, REMUX, BluRay, WEBRip, HDTV)
+        if (!string.IsNullOrWhiteSpace(parsed.Quality)) TryAddSpecBadge(parsed.Quality!);
+
+        // 4. Dolby Atmos & Áudio / Canais (DD+, TrueHD, DTS-HD, 5.1, 7.1)
+        if (parsed.HasDolbyAtmos) TryAddDolbyBadge("ATMOS");
+        if (!string.IsNullOrWhiteSpace(parsed.AudioCodec)) TryAddSpecBadge(parsed.AudioCodec!);
+        if (!string.IsNullOrWhiteSpace(parsed.AudioChannels)) TryAddSpecBadge(parsed.AudioChannels!);
+
+        // 5. Codec de vídeo (HEVC, AV1, H.264) & 10-bit / IMAX
+        if (!string.IsNullOrWhiteSpace(parsed.VideoCodec)) TryAddSpecBadge(parsed.VideoCodec!);
+        if (parsed.HasTenBit) TryAddSpecBadge("10-BIT");
+        if (parsed.HasImax) TryAddSpecBadge("IMAX");
+
+        // 6. Idioma limpo (PT-BR, DUAL, LEG, EN)
+        if (!string.IsNullOrWhiteSpace(parsed.LanguageTag))
+        {
+            Color? langAccent = !string.IsNullOrWhiteSpace(badges.LanguageColorHex)
+                ? NuvioThemeTokens.FromHex(badges.LanguageColorHex)
+                : null;
+            TryAddSpecBadge(parsed.LanguageTag!, accent: langAccent);
+        }
+
+        // 7. Episódio verificado / divergente
         if (!string.IsNullOrWhiteSpace(epEval.BadgeText))
         {
             var epColorHex = epEval.Kind switch
@@ -526,177 +655,60 @@ public sealed class NuvioStreamPopupOverlay : View
                 EpisodeMatchKind.Mismatch => "#FF453A",
                 _ => "#FFD60A"
             };
-            var epBg = NuvioThemeTokens.FromHex(epColorHex, epEval.Kind == EpisodeMatchKind.Mismatch ? 0.28f : 0.18f);
-            var epFg = NuvioThemeTokens.FromHex(epColorHex);
-            float badgeW = epEval.BadgeText.Length >= 8 ? 116f : 96f;
-
-            var epBadge = new View
-            {
-                Position = new Position(nextX, 30),
-                Size = new Size(badgeW, 42),
-                BackgroundColor = epBg,
-                CornerRadius = NuvioThemeTokens.UniformRadius(12f),
-                CornerRadiusPolicy = VisualTransformPolicyType.Absolute,
-                BorderlineWidth = 1f,
-                BorderlineColor = epFg
-            };
-            var epLbl = new TextLabel
-            {
-                Size = new Size(badgeW, 42),
-                Text = epEval.BadgeText,
-                FontFamily = NuvioThemeTokens.PrimaryFontFamily,
-                PixelSize = 17f,
-                TextColor = epFg,
-                HorizontalAlignment = HorizontalAlignment.Center,
-                VerticalAlignment = VerticalAlignment.Center
-            };
-            NuvioUiComponents.ApplyFontWeight(epLbl, "bold");
-            epBadge.Add(epLbl);
-            card.Add(epBadge);
-
-            nextX += badgeW + 10f;
+            var cleanEpBadge = epEval.BadgeText.Replace("✓ ", string.Empty).Replace("⚠ ", string.Empty).Replace("📦 ", string.Empty).Trim();
+            TryAddSpecBadge(cleanEpBadge, accent: NuvioThemeTokens.FromHex(epColorHex));
         }
 
-        // Language / Dublado / Dual Audio / Legendado Badge
-        if (!string.IsNullOrWhiteSpace(badges.LanguageLabel) && !string.IsNullOrWhiteSpace(badges.LanguageColorHex))
-        {
-            var langFg = NuvioThemeTokens.FromHex(badges.LanguageColorHex);
-            var langBg = NuvioThemeTokens.FromHex(badges.LanguageColorHex, 0.20f);
-            float langW = badges.LanguageLabel.Length >= 10 ? 132f : 108f;
+        // 8. CC / SDH
+        if (parsed.HasSubtitlesHint) TryAddSpecBadge("CC");
+        if (parsed.HasSdhHint) TryAddSpecBadge("SDH");
 
-            var langBadge = new View
-            {
-                Position = new Position(nextX, 30),
-                Size = new Size(langW, 42),
-                BackgroundColor = langBg,
-                CornerRadius = NuvioThemeTokens.UniformRadius(12f),
-                CornerRadiusPolicy = VisualTransformPolicyType.Absolute,
-                BorderlineWidth = 1f,
-                BorderlineColor = langFg
-            };
-            var langLbl = new TextLabel
-            {
-                Size = new Size(langW, 42),
-                Text = badges.LanguageLabel,
-                FontFamily = NuvioThemeTokens.PrimaryFontFamily,
-                PixelSize = 16f,
-                TextColor = langFg,
-                HorizontalAlignment = HorizontalAlignment.Center,
-                VerticalAlignment = VerticalAlignment.Center,
-                Ellipsis = true
-            };
-            NuvioUiComponents.ApplyFontWeight(langLbl, "bold");
-            langBadge.Add(langLbl);
-            card.Add(langBadge);
-
-            nextX += langW + 12f;
-        }
-
-        float textX = nextX;
-        float textW = MathF.Max(220f, 956f - textX);
-
-        // Primary Title Line — prefer the real video filename when available so episode number is never hidden
-        var titlePrefix = isFailed
-            ? "FALHOU NA SESSÃO  ·  "
-            : (isBestPick && !isAlertRow
-                ? "★ MELHOR  ·  "
-                : (isMismatch && _targetEpisode is > 0 ? $"OUTRO EP (pedido E{_targetEpisode.Value:00})  ·  " : string.Empty));
-        var displaySource = !string.IsNullOrWhiteSpace(epEval.CleanFilename)
-            ? epEval.CleanFilename!
-            : CleanSingleLine(stream.DisplayTitle);
-        var primaryLine = $"{titlePrefix}{displaySource}";
-        var primaryLbl = new TextLabel
-        {
-            Position = new Position(textX, 16),
-            Size = new Size(textW, 34),
-            Text = primaryLine,
-            FontFamily = NuvioThemeTokens.PrimaryFontFamily,
-            PixelSize = 20f,
-            TextColor = isAlertRow ? NuvioThemeTokens.FromHex("#FF9F9A") : Color.White,
-            Ellipsis = true
-        };
-        card.Add(primaryLbl);
-
-        // Secondary Spec Line (Addon • HDR/DV • Video • Audio • Size • Subtitles)
+        // ── Linha 3: Origem organizada (Addon · Debrid · Grupo · Edição · Seeders · Legendas · Nome do arquivo) ──
         var metaParts = new List<string>();
         if (!string.IsNullOrWhiteSpace(stream.AddonName)) metaParts.Add(stream.AddonName);
-        if (!string.IsNullOrWhiteSpace(badges.HdrTag)) metaParts.Add(badges.HdrTag);
-        if (!string.IsNullOrWhiteSpace(stream.Compatibility.VideoFormat)) metaParts.Add(stream.Compatibility.VideoFormat);
-        if (!string.IsNullOrWhiteSpace(stream.Compatibility.AudioFormat)) metaParts.Add(stream.Compatibility.AudioFormat);
-        if (stream.VideoSize is > 0) metaParts.Add(FormatBytes(stream.VideoSize.Value));
+        if (!string.IsNullOrWhiteSpace(parsed.DebridService)) metaParts.Add(parsed.DebridService!);
+        if (!string.IsNullOrWhiteSpace(parsed.ReleaseGroup)) metaParts.Add(parsed.ReleaseGroup!);
+        if (!string.IsNullOrWhiteSpace(parsed.Edition)) metaParts.Add(parsed.Edition!);
+        if (parsed.Seeders is > 0) metaParts.Add($"{parsed.Seeders} seeds");
         if (stream.Subtitles.Count > 0) metaParts.Add($"{stream.Subtitles.Count} leg.");
-        if (!stream.Compatibility.IsSafe) metaParts.Add("⚠ Aviso TV");
+        if (!stream.Compatibility.IsSafe) metaParts.Add("Aviso TV");
+        if (!string.IsNullOrWhiteSpace(parsed.RawFilename) &&
+            !string.Equals(parsed.RawFilename, parsed.CleanName, StringComparison.OrdinalIgnoreCase))
+        {
+            metaParts.Add(parsed.RawFilename!);
+        }
 
         var subLbl = new TextLabel
         {
-            Position = new Position(textX, 54),
-            Size = new Size(textW, 30),
+            Position = new Position(24, 84),
+            Size = new Size(1104, 24),
             Text = string.Join("  ·  ", metaParts),
             FontFamily = NuvioThemeTokens.PrimaryFontFamily,
-            PixelSize = 17f,
-            TextColor = new Color(1f, 1f, 1f, 0.70f),
+            PixelSize = 16.5f,
+            TextColor = new Color(1f, 1f, 1f, 0.68f),
+            VerticalAlignment = VerticalAlignment.Center,
             Ellipsis = true
         };
+        NuvioUiComponents.ApplyFontWeight(subLbl, "semibold");
         card.Add(subLbl);
-
-        // Right Availability / Status Pill (⚡ Em Cache / ☁ Usenet / ● Online / ⏳ Baixar / ✕ Offline / ⚠ Ep. Errado)
-        string rightText;
-        string rightHex;
-        if (isFailed)
-        {
-            rightText = "✕  Offline";
-            rightHex = "#FF453A";
-        }
-        else if (isMismatch)
-        {
-            rightText = "⚠  Ep. Errado";
-            rightHex = "#FF453A";
-        }
-        else
-        {
-            rightText = badges.AvailabilityLabel;
-            rightHex = badges.AvailabilityColorHex;
-        }
-
-        var rightColor = NuvioThemeTokens.FromHex(rightHex);
-        var rightBgNormal = NuvioThemeTokens.FromHex(rightHex, 0.20f);
-        var rightBadge = new View
-        {
-            Position = new Position(972, 31),
-            Size = new Size(158, 40),
-            BackgroundColor = rightBgNormal,
-            CornerRadius = NuvioThemeTokens.UniformRadius(20f),
-            CornerRadiusPolicy = VisualTransformPolicyType.Absolute,
-            BorderlineWidth = 1f,
-            BorderlineColor = rightColor
-        };
-        var rightLbl = new TextLabel
-        {
-            Size = new Size(158, 40),
-            Text = rightText,
-            FontFamily = NuvioThemeTokens.PrimaryFontFamily,
-            PixelSize = 17f,
-            TextColor = rightColor,
-            HorizontalAlignment = HorizontalAlignment.Center,
-            VerticalAlignment = VerticalAlignment.Center
-        };
-        NuvioUiComponents.ApplyFontWeight(rightLbl, "semibold");
-        rightBadge.Add(rightLbl);
-        card.Add(rightBadge);
 
         card.FocusGained += (_, _) =>
         {
             primaryLbl.TextColor = NuvioThemeTokens.Primary;
-            subLbl.TextColor = NuvioThemeTokens.TextMuted;
+            if (sizeLbl is not null) sizeLbl.TextColor = NuvioThemeTokens.FromHex("#2C2C2E");
+            subLbl.TextColor = NuvioThemeTokens.FromHex("#48484A");
             rightBadge.BackgroundColor = rightColor;
             rightLbl.TextColor = NuvioThemeTokens.Primary;
+            foreach (var inv in focusInverters) inv(true);
         };
         card.FocusLost += (_, _) =>
         {
             primaryLbl.TextColor = isAlertRow ? NuvioThemeTokens.FromHex("#FF9F9A") : NuvioThemeTokens.TextPrimary;
-            subLbl.TextColor = NuvioThemeTokens.TextSecondary;
+            if (sizeLbl is not null) sizeLbl.TextColor = new Color(1f, 1f, 1f, 0.86f);
+            subLbl.TextColor = new Color(1f, 1f, 1f, 0.68f);
             rightBadge.BackgroundColor = rightBgNormal;
             rightLbl.TextColor = rightColor;
+            foreach (var inv in focusInverters) inv(false);
         };
         card.Activated += (_, _) => StreamActivated?.Invoke(stream);
 
@@ -751,20 +763,6 @@ public sealed class NuvioStreamPopupOverlay : View
         if (text.Contains("1080", StringComparison.OrdinalIgnoreCase)) return "1080p";
         if (text.Contains("720", StringComparison.OrdinalIgnoreCase)) return "720p";
         return "HD";
-    }
-
-    private static string CleanSingleLine(string raw)
-    {
-        if (string.IsNullOrWhiteSpace(raw)) return "Fonte de Vídeo";
-        return raw.Replace('\r', ' ').Replace('\n', ' ').Trim();
-    }
-
-    private static string FormatBytes(long bytes)
-    {
-        double gb = bytes / (1024.0 * 1024.0 * 1024.0);
-        if (gb >= 1.0) return $"{gb:0.00} GB";
-        double mb = bytes / (1024.0 * 1024.0);
-        return $"{mb:0} MB";
     }
 
     private static string Truncate(string s, int max) =>

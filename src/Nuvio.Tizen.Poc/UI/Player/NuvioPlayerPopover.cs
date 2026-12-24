@@ -696,38 +696,24 @@ public sealed class NuvioPlayerPopover : View
             var streamKey = $"{stream.AddonName}|{stream.Name}|{stream.Url ?? stream.InfoHash}";
             bool isActive = string.Equals(streamKey, _activeStreamKey, StringComparison.OrdinalIgnoreCase);
 
-            var raw = $"{stream.Name} {stream.DisplayTitle}".ToUpperInvariant();
-            var titleParts = new List<string> { !string.IsNullOrWhiteSpace(stream.AddonName) ? stream.AddonName : "Addon" };
-            var qBadge = ExtractQualityBadge(raw);
-            if (!string.IsNullOrWhiteSpace(qBadge)) titleParts.Add(qBadge);
-            if (stream.VideoSize is > 0) titleParts.Add(PlayerVisualHelper.FormatFileSize(stream.VideoSize));
-            if (raw.Contains("DUBLADO") || raw.Contains("PT-BR") || raw.Contains("PTBR") || raw.Contains("PORTUGUES"))
-                titleParts.Add("PT-BR");
-            else if (raw.Contains("DUAL"))
-                titleParts.Add("Dual");
-            else if (raw.Contains("MULTI"))
-                titleParts.Add("Multi");
-            var title = string.Join(" · ", titleParts);
+            var parsed = Nuvio.Tizen.Core.Streams.StreamMetadataParser.Parse(stream);
+            var title = parsed.CleanName;
 
             var techTags = new List<string>();
-            if (raw.Contains("DOLBY VISION") || raw.Contains("DOVI")) techTags.Add("DV");
-            else if (raw.Contains("HDR10+")) techTags.Add("HDR10+");
-            else if (raw.Contains("HDR")) techTags.Add("HDR");
-            if (raw.Contains("HEVC") || raw.Contains("265")) techTags.Add("HEVC");
-            else if (raw.Contains("264")) techTags.Add("H.264");
-            if (raw.Contains("ATMOS")) techTags.Add("Atmos");
-            else if (raw.Contains("EAC3") || raw.Contains("DDP") || raw.Contains("DD+")) techTags.Add("DD+ 5.1");
-            else if (raw.Contains("5.1")) techTags.Add("5.1");
-            techTags.Add(stream.IsDirectHttp ? "HTTP" : "Debrid");
-            if (!stream.Compatibility.IsSafe) techTags.Add("⚠ Tizen");
+            if (!string.IsNullOrWhiteSpace(parsed.Quality)) techTags.Add(parsed.Quality!);
+            if (parsed.HasDolbyVision) techTags.Add("DV");
+            if (!string.IsNullOrWhiteSpace(parsed.HdrFormat)) techTags.Add(parsed.HdrFormat!);
+            if (parsed.HasDolbyAtmos) techTags.Add("Atmos");
+            else if (!string.IsNullOrWhiteSpace(parsed.AudioCodec)) techTags.Add(parsed.AudioCodec!);
+            if (!string.IsNullOrWhiteSpace(parsed.AudioChannels)) techTags.Add(parsed.AudioChannels!);
+            if (!string.IsNullOrWhiteSpace(parsed.VideoCodec)) techTags.Add(parsed.VideoCodec!);
+            if (!string.IsNullOrWhiteSpace(parsed.LanguageTag)) techTags.Add(parsed.LanguageTag!);
+            if (parsed.FileSizeBytes is > 0) techTags.Add(Nuvio.Tizen.Core.Streams.StreamMetadataParser.FormatBytes(parsed.FileSizeBytes.Value));
+            if (!string.IsNullOrWhiteSpace(stream.AddonName)) techTags.Add(stream.AddonName);
+            if (!string.IsNullOrWhiteSpace(parsed.ReleaseGroup)) techTags.Add(parsed.ReleaseGroup!);
 
-            var cleanDesc = (stream.DisplayTitle ?? string.Empty).Replace("\r", " ").Replace("\n", " · ").Trim();
-            var sub = techTags.Count > 0 && !string.IsNullOrWhiteSpace(cleanDesc)
-                ? $"{string.Join(" · ", techTags)} — {cleanDesc}"
-                : (!string.IsNullOrWhiteSpace(cleanDesc) ? cleanDesc : string.Join(" · ", techTags));
-            if (sub.Length > 74) sub = sub[..74] + "...";
-
-            var rightBadge = stream.Compatibility.IsSafe ? (qBadge ?? "OK") : "⚠";
+            var sub = string.Join(" · ", techTags);
+            var rightBadge = !stream.Compatibility.IsSafe ? "⚠" : (parsed.Resolution ?? "HD");
             entries.Add(new PopoverEntry(
                 Title: title,
                 Subtitle: string.IsNullOrWhiteSpace(sub) ? null : sub,
@@ -1028,14 +1014,5 @@ public sealed class NuvioPlayerPopover : View
     {
         if (style.ColorHex.Equals("#FFD60A", StringComparison.OrdinalIgnoreCase)) return "Amarelo cinema";
         return style.BackgroundAlpha > 0.15f ? "Fundo escuro" : "Fundo transparente";
-    }
-
-    private static string? ExtractQualityBadge(string text)
-    {
-        var u = (text ?? string.Empty).ToUpperInvariant();
-        if (u.Contains("2160") || u.Contains("4K") || u.Contains("UHD")) return "4K";
-        if (u.Contains("1080")) return "1080p";
-        if (u.Contains("720")) return "720p";
-        return null;
     }
 }
