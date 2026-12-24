@@ -375,6 +375,66 @@ public sealed class LibassNativeRenderer : IDisposable
                 staticDefaultFontPath ??= path;
             }
 
+            // 3. Fontes suplementares de fallback (símbolos ♪ ♥ ★, pontuação/CJK) registradas DEPOIS
+            // das fontes Latinas — NUNCA viram default_font, apenas impedem "quadradinhos" (.notdef)!
+            var fallbackTokens = new[]
+            {
+                "notosanssymbols", "symbols", "samsungonecjk", "notosanscjk",
+                "droidsansfallback", "fallback", "dejavusans"
+            };
+            var fallbackBlocked = new[] { "variable", "color", "emoji" };
+            int extraFallbackCount = 0;
+            var addedFallbackPaths = new HashSet<string>(foundSystemFonts.Select(x => x.Path), StringComparer.OrdinalIgnoreCase);
+
+            foreach (var dir in sysFontDirs)
+            {
+                if (extraFallbackCount >= 6 || !System.IO.Directory.Exists(dir)) continue;
+                IEnumerable<string> files;
+                try
+                {
+                    files = System.IO.Directory.EnumerateFiles(dir, "*.*", System.IO.SearchOption.AllDirectories);
+                }
+                catch
+                {
+                    continue;
+                }
+
+                foreach (var path in files)
+                {
+                    if (extraFallbackCount >= 6) break;
+                    if (!addedFallbackPaths.Add(path)) continue;
+                    var fn = System.IO.Path.GetFileName(path);
+
+                    bool isBlocked = false;
+                    foreach (var bad in fallbackBlocked)
+                    {
+                        if (fn.Contains(bad, StringComparison.OrdinalIgnoreCase))
+                        {
+                            isBlocked = true;
+                            break;
+                        }
+                    }
+                    if (isBlocked) continue;
+
+                    bool matchesFallback = false;
+                    foreach (var tok in fallbackTokens)
+                    {
+                        if (fn.Contains(tok, StringComparison.OrdinalIgnoreCase))
+                        {
+                            matchesFallback = true;
+                            break;
+                        }
+                    }
+                    if (!matchesFallback) continue;
+
+                    if (TryRegisterFontFile(path, maxBytes: 18 * 1024 * 1024))
+                    {
+                        count++;
+                        extraFallbackCount++;
+                    }
+                }
+            }
+
             string? chosenDefault = staticDefaultFontPath ?? fallbackDefaultFontPath;
             if (!string.IsNullOrWhiteSpace(chosenDefault))
             {
@@ -383,7 +443,7 @@ public sealed class LibassNativeRenderer : IDisposable
                 {
                     nuvio_ass_set_default_font(_aux.Handle, chosenDefault!);
                 }
-                NuvioDiagnosticsLog.Write("SUB", $"libass registrou {count} fonte(s) padrão (default={System.IO.Path.GetFileName(chosenDefault)})");
+                NuvioDiagnosticsLog.Write("SUB", $"libass registrou {count} fonte(s) padrão ({extraFallbackCount} fallback símbolos/CJK, default={System.IO.Path.GetFileName(chosenDefault)})");
             }
             else if (count > 0)
             {
@@ -400,18 +460,19 @@ public sealed class LibassNativeRenderer : IDisposable
         }
     }
 
-    private bool TryRegisterFontFile(string path)
+    private bool TryRegisterFontFile(string path, int maxBytes = 6 * 1024 * 1024)
     {
         try
         {
             var ext = System.IO.Path.GetExtension(path);
             if (!ext.Equals(".ttf", StringComparison.OrdinalIgnoreCase) &&
-                !ext.Equals(".otf", StringComparison.OrdinalIgnoreCase))
+                !ext.Equals(".otf", StringComparison.OrdinalIgnoreCase) &&
+                !ext.Equals(".ttc", StringComparison.OrdinalIgnoreCase))
             {
                 return false;
             }
             var info = new System.IO.FileInfo(path);
-            if (!info.Exists || info.Length == 0 || info.Length > 6 * 1024 * 1024) return false;
+            if (!info.Exists || info.Length == 0 || info.Length > maxBytes) return false;
             var bytes = System.IO.File.ReadAllBytes(path);
             if (bytes.Length == 0) return false;
             var name = System.IO.Path.GetFileName(path);

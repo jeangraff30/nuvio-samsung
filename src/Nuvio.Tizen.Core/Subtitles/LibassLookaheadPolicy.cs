@@ -1,11 +1,12 @@
 namespace Nuvio.Tizen.Core.Subtitles;
 
 /// <summary>
-/// Política pura de sincronismo PTS, lookahead e descarte de frames atrasados para o pipeline libass.
-/// Garante:
-/// 1) Pré-render antecipado de cortes de cena (ex.: close-up de celular) enquanto a CPU está ociosa;
+/// Política pura de sincronismo PTS, lookahead e descarte seguro para o pipeline libass.
+/// Regras:
+/// 1) Pré-render antecipado de cortes de cena enquanto a CPU está ociosa;
 /// 2) Cadência adaptativa para 2 workers paralelos durante rolagem/animação pesada;
-/// 3) Descarte imediato de frames vencidos e limpeza em ≤16ms em cortes de cena (zero ghosting).
+/// 3) NUNCA apaga/descarta legenda durante cadeia contínua de eventos frame-a-frame (42ms):
+///    só oculta/expira quando o relógio realmente ultrapassa o fim contíguo (lacuna vazia real).
 /// </summary>
 public static class LibassLookaheadPolicy
 {
@@ -13,29 +14,19 @@ public static class LibassLookaheadPolicy
     public const long MaxQueuedBytes = 18L * 1024 * 1024;
     public const long ScenePreRenderWindowMs = 1400;
     public const long PresentEarlyToleranceMs = 18;
-    public const long LargeTypesettingCutGraceMs = 18;
+    public const long EmptyGapGraceMs = 24;
 
     /// <summary>
-    /// Determina se um frame renderizado (ou já exibido em tela) venceu em um corte de cena
-    /// e deve ser descartado/ocultado imediatamente para não vazar sobre a cena seguinte.
+    /// Retorna true SOMENTE quando o bloco contíguo de eventos terminou de verdade (lacuna vazia),
+    /// evitando apagar ou piscar typesetting frame-a-frame de 42ms (ex.: rolagem de celular).
     /// </summary>
-    public static bool IsFrameExpired(
+    public static bool IsContiguousBlockEnded(
         long livePtsMs,
         bool hasImage,
-        bool isLargeTypesetting,
-        long maxActiveEndMs,
-        long minActiveEndMs)
+        long contiguousEndMs)
     {
         if (!hasImage) return false;
-        if (maxActiveEndMs > 0 && livePtsMs >= maxActiveEndMs)
-        {
-            return true;
-        }
-        if (isLargeTypesetting && minActiveEndMs > 0 && livePtsMs >= minActiveEndMs + LargeTypesettingCutGraceMs)
-        {
-            return true;
-        }
-        return false;
+        return contiguousEndMs > 0 && livePtsMs >= contiguousEndMs + EmptyGapGraceMs;
     }
 
     /// <summary>
@@ -61,43 +52,36 @@ public static class LibassLookaheadPolicy
 
     /// <summary>
     /// Escolhe o timestamp inicial de recuperação quando não há frame pronto na fila cobrindo livePtsMs.
-    /// Evita gastar ~250ms renderizando um frame que já estará vencido antes de terminar: se a previsão
-    /// cruza um corte de cena (minActiveEndMs), salta direto para o primeiro quadro da cena nova!
+    /// Só salta além do fim se o bloco contíguo inteiro estiver acabando (lacuna real), nunca em degraus
+    /// de 42ms de typesetting frame-a-frame.
     /// </summary>
     public static long ComputeCatchUpTargetPts(
         long livePtsMs,
         double emaRenderMs,
-        long minActiveEndMs,
-        long maxActiveEndMs)
+        long contiguousEndMs)
     {
         long leadMs = emaRenderMs > 25.0
-            ? Math.Clamp((long)Math.Round(emaRenderMs * 0.85), 24L, 300L)
+            ? Math.Clamp((long)Math.Round(emaRenderMs * 0.85), 24L, 260L)
             : 16L;
 
         long target = livePtsMs + leadMs;
 
-        // Se o tempo previsto de conclusão já cai depois do fim do evento atual (corte de cena),
-        // salta direto para o início da cena nova em vez de desperdiçar CPU no frame que vai morrer!
-        if (minActiveEndMs > livePtsMs && target >= minActiveEndMs)
+        if (contiguousEndMs > livePtsMs && target >= contiguousEndMs)
         {
-            return minActiveEndMs + 10;
-        }
-        if (maxActiveEndMs > livePtsMs && target >= maxActiveEndMs)
-        {
-            return maxActiveEndMs + 10;
+            return contiguousEndMs + 10;
         }
 
         return target;
     }
 
     /// <summary>
-    /// Ajusta um timestamp futuro de lookahead para pousar exatamente após fronteiras de cena
-    /// (início/fim de evento) em vez de atravessá-las no meio.
+    /// Ajusta um timestamp futuro de lookahead para pousar exatamente após fronteiras de cena/bloco
+    /// em vez de atravessá-las no meio.
     /// </summary>
     public static long SnapToSceneBoundary(
         long candidatePtsMs,
         long prevScheduledPtsMs,
-        long minActiveEndMs,
+        long contiguousEndMs,
         long nextStartMs)
     {
         long snapped = candidatePtsMs;
@@ -106,9 +90,9 @@ public static class LibassLookaheadPolicy
         {
             snapped = nextStartMs + 10;
         }
-        if (minActiveEndMs > prevScheduledPtsMs && minActiveEndMs < snapped)
+        if (contiguousEndMs > prevScheduledPtsMs && contiguousEndMs < snapped)
         {
-            long afterEnd = minActiveEndMs + 10;
+            long afterEnd = contiguousEndMs + 10;
             if (afterEnd < snapped)
             {
                 snapped = afterEnd;

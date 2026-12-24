@@ -605,8 +605,9 @@ NUVIO_API void nuvio_ass_clear_track(void* handle) {
 
 /*
  * Fast O(n_events) scan of ASS event timing boundaries around time_ms (< 0.02 ms):
- * - out_max_active_end_ms: latest end among active events (-1 if none) -> hard scene-cut expiry
- * - out_min_active_end_ms: earliest end among active events (-1 if none) -> layer cut boundary
+ * - out_max_active_end_ms: contiguous end of active event chain (merges <=50ms frame-by-frame chains so
+ *                          42ms motion-tracked typesetting never triggers false drops/blanks!)
+ * - out_min_active_end_ms: earliest end among currently active events (-1 if none)
  * - out_next_start_ms:     earliest start strictly after time_ms (-1 if none) -> lookahead target
  * - out_active_count:      number of currently active events
  */
@@ -638,6 +639,26 @@ NUVIO_API void nuvio_ass_get_timing_window(
                 if (min_end < 0 || end < min_end) min_end = end;
             } else if (start > time_ms) {
                 if (next_start < 0 || start < next_start) next_start = start;
+            }
+        }
+
+        /* Merge contiguous/frame-by-frame chains (gap <= 50ms) so 42ms tracked typesetting
+         * reports the end of the continuous block rather than expiring every single video frame. */
+        if (active > 0 && max_end > 0) {
+            long long limit = time_ms + 30000LL;
+            for (int pass = 0; pass < 4 && max_end < limit; pass++) {
+                int grew = 0;
+                for (int i = 0; i < n; i++) {
+                    long long start = events[i].Start;
+                    long long dur = events[i].Duration;
+                    if (dur <= 0) continue;
+                    long long end = start + dur;
+                    if (start <= max_end + 50LL && end > max_end) {
+                        max_end = end > limit ? limit : end;
+                        grew = 1;
+                    }
+                }
+                if (!grew) break;
             }
         }
     }

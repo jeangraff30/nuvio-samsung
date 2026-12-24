@@ -6,61 +6,46 @@ namespace Nuvio.Tizen.Core.Tests;
 public sealed class LibassLookaheadPolicyTests
 {
     [Fact]
-    public void IsFrameExpired_DropsImmediatelyAtHardSceneCut()
+    public void IsContiguousBlockEnded_StaysVisibleDuringContinuousScrollAndClearsAtTrueGap()
     {
-        // Close-up phone mask ended at 1331000ms -> scene cut to wide shot
-        Assert.False(LibassLookaheadPolicy.IsFrameExpired(
-            livePtsMs: 1330999,
+        // Continuous frame-by-frame phone scroll merged to contiguousEndMs=1331000
+        Assert.False(LibassLookaheadPolicy.IsContiguousBlockEnded(
+            livePtsMs: 1327500,
             hasImage: true,
-            isLargeTypesetting: true,
-            maxActiveEndMs: 1331000,
-            minActiveEndMs: 1331000));
+            contiguousEndMs: 1331000));
 
-        Assert.True(LibassLookaheadPolicy.IsFrameExpired(
-            livePtsMs: 1331000,
-            hasImage: true,
-            isLargeTypesetting: true,
-            maxActiveEndMs: 1331000,
-            minActiveEndMs: 1331000));
-    }
-
-    [Fact]
-    public void IsFrameExpired_DropsLargeTypesettingWhenMaskLayerEndsBeforeDialogue()
-    {
-        // Phone cover mask ends at 1331000ms while a dialogue line continues until 1334000ms
-        Assert.False(LibassLookaheadPolicy.IsFrameExpired(
+        // Still inside small grace window right at boundary
+        Assert.False(LibassLookaheadPolicy.IsContiguousBlockEnded(
             livePtsMs: 1331010,
             hasImage: true,
-            isLargeTypesetting: true,
-            maxActiveEndMs: 1334000,
-            minActiveEndMs: 1331000));
+            contiguousEndMs: 1331000));
 
-        Assert.True(LibassLookaheadPolicy.IsFrameExpired(
-            livePtsMs: 1331018,
+        // True empty gap after contiguous block ends -> clears immediately
+        Assert.True(LibassLookaheadPolicy.IsContiguousBlockEnded(
+            livePtsMs: 1331024,
             hasImage: true,
-            isLargeTypesetting: true,
-            maxActiveEndMs: 1334000,
-            minActiveEndMs: 1331000));
-
-        // Regular dialogue (not large typesetting) stays visible while maxActiveEndMs > livePtsMs
-        Assert.False(LibassLookaheadPolicy.IsFrameExpired(
-            livePtsMs: 1331500,
-            hasImage: true,
-            isLargeTypesetting: false,
-            maxActiveEndMs: 1334000,
-            minActiveEndMs: 1331000));
+            contiguousEndMs: 1331000));
     }
 
     [Fact]
-    public void ComputeCatchUpTargetPts_JumpsPastImminentSceneCutInsteadOfRenderingDeadFrame()
+    public void ComputeCatchUpTargetPts_DoesNotSkipDuringContinuousScroll()
     {
-        // At 1330900ms with 240ms EMA render time, rendering before 1331000ms cut would finish dead;
-        // policy jumps directly to 1331010ms (first frame of the new scene).
+        // Mid-scroll at 1327500ms with contiguousEndMs=1331000ms and 110ms EMA -> renders ahead inside scroll
+        long target = LibassLookaheadPolicy.ComputeCatchUpTargetPts(
+            livePtsMs: 1327500,
+            emaRenderMs: 110.0,
+            contiguousEndMs: 1331000);
+
+        Assert.InRange(target, 1327580, 1327610);
+    }
+
+    [Fact]
+    public void ComputeCatchUpTargetPts_JumpsPastImminentTrueBlockEnd()
+    {
         long target = LibassLookaheadPolicy.ComputeCatchUpTargetPts(
             livePtsMs: 1330900,
             emaRenderMs: 240.0,
-            minActiveEndMs: 1331000,
-            maxActiveEndMs: 1331000);
+            contiguousEndMs: 1331000);
 
         Assert.Equal(1331010, target);
     }
@@ -81,7 +66,7 @@ public sealed class LibassLookaheadPolicyTests
         long snapped = LibassLookaheadPolicy.SnapToSceneBoundary(
             candidatePtsMs: 1327090,
             prevScheduledPtsMs: 1326950,
-            minActiveEndMs: -1,
+            contiguousEndMs: -1,
             nextStartMs: 1327000);
 
         Assert.Equal(1327010, snapped);

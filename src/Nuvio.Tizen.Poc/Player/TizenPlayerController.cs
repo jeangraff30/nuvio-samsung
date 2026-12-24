@@ -148,9 +148,7 @@ public sealed class TizenPlayerController : IDisposable
     private long _libassLatestLivePtsMs;
     private long _libassLatestLiveTicks;
     private bool _libassDisplayedHasImage;
-    private bool _libassDisplayedIsLargeTypesetting;
     private long _libassDisplayedMaxEndMs = -1;
-    private long _libassDisplayedMinEndMs = -1;
     private long _libassStatsWindowStartTicks = Environment.TickCount64;
     private int _libassStatsRendered;
     private int _libassStatsDrops;
@@ -4009,7 +4007,7 @@ public sealed class TizenPlayerController : IDisposable
                 }
 
                 targetPtsMs = LibassLookaheadPolicy.ComputeCatchUpTargetPts(
-                    livePtsMs, ema, timing.MinActiveEndMs, timing.MaxActiveEndMs);
+                    livePtsMs, ema, timing.MaxActiveEndMs);
                 MarkWorkerClaimedLocked(workerId, targetPtsMs, now);
                 return true;
             }
@@ -4019,9 +4017,9 @@ public sealed class TizenPlayerController : IDisposable
 
             long nextBoundaryMs = -1;
             if (timing.NextStartMs > maxScheduled) nextBoundaryMs = timing.NextStartMs;
-            if (timing.MinActiveEndMs > maxScheduled && (nextBoundaryMs < 0 || timing.MinActiveEndMs < nextBoundaryMs))
+            if (timing.MaxActiveEndMs > maxScheduled && (nextBoundaryMs < 0 || timing.MaxActiveEndMs < nextBoundaryMs))
             {
-                nextBoundaryMs = timing.MinActiveEndMs;
+                nextBoundaryMs = timing.MaxActiveEndMs;
             }
 
             bool upcomingSceneCut = nextBoundaryMs > livePtsMs &&
@@ -4043,7 +4041,7 @@ public sealed class TizenPlayerController : IDisposable
                 long candidate = LibassLookaheadPolicy.SnapToSceneBoundary(
                     maxScheduled + stepMs,
                     maxScheduled,
-                    timing.MinActiveEndMs,
+                    timing.MaxActiveEndMs,
                     timing.NextStartMs);
 
                 if (candidate <= livePtsMs + horizonMs && candidate <= livePtsMs + LibassLookaheadPolicy.ScenePreRenderWindowMs)
@@ -4130,7 +4128,6 @@ public sealed class TizenPlayerController : IDisposable
 
                 bool shouldSwitchToFallback = false;
                 bool shouldRestoreFullHd = false;
-                bool restoredForTypesetting = false;
                 int heavyCountSnapshot = 0;
                 bool shouldWakePeer = false;
 
@@ -4161,16 +4158,15 @@ public sealed class TizenPlayerController : IDisposable
                             ? renderMs
                             : (_libassEmaRenderMs * 0.65) + (renderMs * 0.35);
 
-                        // Política conservadora de qualidade:
-                        // - NUNCA cai para 960x540;
-                        // - Protege typesetting de tela/celular (banda única >=28% da altura) sempre em 1920x1080;
-                        // - Só cai para 1280x720 após 8 frames seguidos >=350ms fora de typesetting de tela.
-                        bool isScreenTypesetting = frame.IsLargeTypesetting;
-                        if (renderMs >= 350.0 && !isScreenTypesetting && frame.CanvasWidth > FallbackCanvasWidth)
+                        // Auto-escala inteligente 1920x1080 <-> 1280x720 (NUNCA 540p!):
+                        // Em cenas onde ass_render_frame passa de 130ms (ex.: 204-245ms na rolagem do celular em 1080p),
+                        // 1280x720 corta os pixels em 2,25x (~90ms/frame -> ~18 FPS em 2 núcleos!) mantendo nitidez e
+                        // vedação limpa graças ao PremultipliedAlpha no ImageMap + ASS_HINTING_NONE + borda 1px!
+                        if (renderMs >= 130.0 && frame.CanvasWidth > FallbackCanvasWidth)
                         {
                             _libassConsecutiveHeavyFrames++;
                             _libassCalmSinceTicks = 0;
-                            if (_libassConsecutiveHeavyFrames >= 8)
+                            if (_libassConsecutiveHeavyFrames >= 2)
                             {
                                 shouldSwitchToFallback = true;
                                 heavyCountSnapshot = _libassConsecutiveHeavyFrames;
@@ -4182,16 +4178,10 @@ public sealed class TizenPlayerController : IDisposable
                             _libassConsecutiveHeavyFrames = 0;
                             if (frame.CanvasWidth < LibassNativeRenderer.DefaultCanvasWidth)
                             {
-                                if (isScreenTypesetting)
-                                {
-                                    shouldRestoreFullHd = true;
-                                    restoredForTypesetting = true;
-                                    _libassCalmSinceTicks = 0;
-                                }
-                                else if (!frame.HasImage || renderMs < 45.0)
+                                if (!frame.HasImage || renderMs < 35.0)
                                 {
                                     if (_libassCalmSinceTicks == 0) _libassCalmSinceTicks = frameEndTicks;
-                                    else if (frameEndTicks - _libassCalmSinceTicks >= 2500)
+                                    else if (frameEndTicks - _libassCalmSinceTicks >= 3000)
                                     {
                                         shouldRestoreFullHd = true;
                                         _libassCalmSinceTicks = 0;
@@ -4204,10 +4194,11 @@ public sealed class TizenPlayerController : IDisposable
                             }
                         }
 
-                        // Descarte imediato se o frame JÁ nasceu vencido após um corte de cena!
+                        // Só descarta frame se o BLOCO CONTÍGUO INTEIRO já acabou (lacuna vazia real),
+                        // NUNCA descarta no meio de typesetting frame-a-frame de 42ms!
                         long liveNowPts = EstimateLivePtsForWorkerLocked(frameEndTicks);
                         if (!isForceImmediate &&
-                            LibassLookaheadPolicy.IsFrameExpired(liveNowPts, frame.HasImage, frame.IsLargeTypesetting, frame.MaxActiveEndMs, frame.MinActiveEndMs))
+                            LibassLookaheadPolicy.IsContiguousBlockEnded(liveNowPts, frame.HasImage, frame.MaxActiveEndMs))
                         {
                             _libassStatsDrops++;
                             _libass.ReturnFrameBuffers(frame);
@@ -4271,14 +4262,14 @@ public sealed class TizenPlayerController : IDisposable
                 {
                     if (_libass.SetActiveCanvasSize(FallbackCanvasWidth, FallbackCanvasHeight))
                     {
-                        NuvioDiagnosticsLog.Write("SUB", $"libass modo leve ativado ({FallbackCanvasWidth}x{FallbackCanvasHeight}) após {heavyCountSnapshot} frames >=350ms ({renderMs:0.0}ms)");
+                        NuvioDiagnosticsLog.Write("SUB", $"libass 720p adaptativo ativado ({FallbackCanvasWidth}x{FallbackCanvasHeight}) após {heavyCountSnapshot} frames >=130ms ({renderMs:0.0}ms)");
                     }
                 }
                 else if (shouldRestoreFullHd)
                 {
                     if (_libass.SetActiveCanvasSize(LibassNativeRenderer.DefaultCanvasWidth, LibassNativeRenderer.DefaultCanvasHeight))
                     {
-                        NuvioDiagnosticsLog.Write("SUB", restoredForTypesetting ? "libass restaurado para 1920x1080 (typesetting de tela)" : "libass restaurado para 1920x1080");
+                        NuvioDiagnosticsLog.Write("SUB", "libass restaurado para 1920x1080");
                     }
                 }
 
@@ -4401,9 +4392,7 @@ public sealed class TizenPlayerController : IDisposable
             _libassLastKnownTiming = new LibassTimingWindow(-1, -1, -1, 0);
             _libassLastTimingRefreshTicks = 0;
             _libassDisplayedHasImage = false;
-            _libassDisplayedIsLargeTypesetting = false;
             _libassDisplayedMaxEndMs = -1;
-            _libassDisplayedMinEndMs = -1;
             _libassConsecutiveHeavyFrames = 0;
             _libassCalmSinceTicks = 0;
         }
@@ -4457,23 +4446,24 @@ public sealed class TizenPlayerController : IDisposable
 
             if (dueCount > 0)
             {
-                // Mantém o frame mais recente válido dentro dos vencidos; descarta os mais antigos
+                // Mantém SEMPRE o frame mais recente devido (só descarta os anteriores já substituídos ou
+                // se o bloco contíguo inteiro terminou em lacuna vazia — NUNCA apaga durante rolagem contínua!)
                 for (int i = 0; i < dueCount; i++)
                 {
                     var f = _libassFrameQueue[i];
                     _libassQueuedBytes = Math.Max(0, _libassQueuedBytes - f.TotalByteCount);
 
                     bool isNewest = i == dueCount - 1;
-                    bool expired = isPlaying && LibassLookaheadPolicy.IsFrameExpired(
-                        livePtsMs, f.HasImage, f.IsLargeTypesetting, f.MaxActiveEndMs, f.MinActiveEndMs);
+                    bool endedInEmptyGap = isPlaying && LibassLookaheadPolicy.IsContiguousBlockEnded(
+                        livePtsMs, f.HasImage, f.MaxActiveEndMs);
 
-                    if (isNewest && !expired)
+                    if (isNewest && !endedInEmptyGap)
                     {
                         toPresent = f;
                     }
                     else
                     {
-                        if (expired || !isNewest) _libassStatsDrops++;
+                        if (!isNewest || endedInEmptyGap) _libassStatsDrops++;
                         toReturn ??= new List<LibassFrameResult>(dueCount);
                         toReturn.Add(f);
                     }
@@ -4484,23 +4474,18 @@ public sealed class TizenPlayerController : IDisposable
             if (toPresent is { } pres)
             {
                 _libassDisplayedHasImage = pres.HasImage;
-                _libassDisplayedIsLargeTypesetting = pres.IsLargeTypesetting;
                 _libassDisplayedMaxEndMs = pres.MaxActiveEndMs;
-                _libassDisplayedMinEndMs = pres.MinActiveEndMs;
             }
             else if (isPlaying && _libassDisplayedHasImage &&
-                     LibassLookaheadPolicy.IsFrameExpired(
+                     LibassLookaheadPolicy.IsContiguousBlockEnded(
                          livePtsMs,
                          hasImage: true,
-                         _libassDisplayedIsLargeTypesetting,
-                         _libassDisplayedMaxEndMs,
-                         _libassDisplayedMinEndMs))
+                         _libassDisplayedMaxEndMs))
             {
-                // Watchdog de corte de cena a 60 Hz: oculta o overlay vencido em ≤16ms SEM esperar o worker!
+                // Watchdog a 60 Hz: só limpa quando o bloco contíguo INTEIRO terminou (lacuna vazia real),
+                // mantendo o último bitmap válido na tela durante cenas pesadas sem piscar!
                 _libassDisplayedHasImage = false;
-                _libassDisplayedIsLargeTypesetting = false;
                 _libassDisplayedMaxEndMs = -1;
-                _libassDisplayedMinEndMs = -1;
                 shouldClearExpiredNow = true;
             }
 
