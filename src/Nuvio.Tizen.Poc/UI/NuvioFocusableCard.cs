@@ -18,6 +18,7 @@ public class NuvioFocusableCard : View
     private readonly bool _enableDepthShadow;
     private readonly Shadow? _restingShadow;
     private readonly Shadow? _focusedShadow;
+    private readonly View? _focusFillLayer;
     private Animation? _focusAnim;
     private global::Tizen.NUI.Timer? _longPressTimer;
     private long _pressDownTicks;
@@ -37,7 +38,8 @@ public class NuvioFocusableCard : View
         float cornerRadius = NuvioThemeTokens.CardCornerRadius,
         float focusedScale = NuvioThemeTokens.FocusedScale,
         bool borderless = false,
-        bool enableDepthShadow = false)
+        bool enableDepthShadow = false,
+        bool animateBackgroundFill = false)
     {
         _normalBackground = normalBackground ?? NuvioThemeTokens.BackgroundCard;
         _focusedBackground = focusedBackground ?? NuvioThemeTokens.FocusBackground;
@@ -55,6 +57,20 @@ public class NuvioFocusableCard : View
         Focusable = true;
         FocusableInTouch = true;
         PivotPoint = Position.PivotPointCenter;
+
+        if (animateBackgroundFill)
+        {
+            _focusFillLayer = new View
+            {
+                Position = new Position(0f, 0f),
+                Size = new Size(width, height),
+                BackgroundColor = _focusedBackground,
+                CornerRadius = NuvioThemeTokens.UniformRadius(cornerRadius),
+                CornerRadiusPolicy = VisualTransformPolicyType.Absolute,
+                Opacity = 0f
+            };
+            base.Add(_focusFillLayer);
+        }
 
         if (_enableDepthShadow)
         {
@@ -74,7 +90,7 @@ public class NuvioFocusableCard : View
     public void SetNormalBackground(Color color)
     {
         _normalBackground = color;
-        if (!_isFocused)
+        if (!_isFocused || _focusFillLayer is not null)
         {
             BackgroundColor = _normalBackground;
         }
@@ -83,7 +99,10 @@ public class NuvioFocusableCard : View
     private void OnFocusGained(object? sender, EventArgs e)
     {
         _isFocused = true;
-        BackgroundColor = _focusedBackground;
+        if (_focusFillLayer is null)
+        {
+            BackgroundColor = _focusedBackground;
+        }
         if (_borderless)
         {
             BorderlineWidth = 0f;
@@ -99,7 +118,7 @@ public class NuvioFocusableCard : View
         {
             BoxShadow = _focusedShadow;
         }
-        AnimateScale(_focusedScale);
+        AnimateFocus(_focusedScale, focused: true);
     }
 
     private void OnFocusLost(object? sender, EventArgs e)
@@ -108,7 +127,10 @@ public class NuvioFocusableCard : View
         CancelLongPressTimer();
         _pressDownTicks = 0;
         _longPressFired = false;
-        BackgroundColor = _normalBackground;
+        if (_focusFillLayer is null)
+        {
+            BackgroundColor = _normalBackground;
+        }
         if (_borderless)
         {
             BorderlineWidth = 0f;
@@ -123,7 +145,7 @@ public class NuvioFocusableCard : View
         {
             BoxShadow = _restingShadow;
         }
-        AnimateScale(1.0f);
+        AnimateFocus(1.0f, focused: false);
     }
 
     private bool OnCardKeyEvent(object source, KeyEventArgs e)
@@ -222,15 +244,16 @@ public class NuvioFocusableCard : View
         base.Dispose(type);
     }
 
-    private void AnimateScale(float target)
+    private void AnimateFocus(float targetScale, bool focused)
     {
+        float targetFillOpacity = focused ? 1.0f : 0.0f;
         try
         {
             if (_focusAnim is null)
             {
-                _focusAnim = new Animation(180)
+                _focusAnim = new Animation(220)
                 {
-                    DefaultAlphaFunction = new AlphaFunction(AlphaFunction.BuiltinFunctions.EaseOutSine)
+                    DefaultAlphaFunction = new AlphaFunction(new Vector2(0.22f, 1.0f), new Vector2(0.36f, 1.0f))
                 };
             }
             else
@@ -238,12 +261,20 @@ public class NuvioFocusableCard : View
                 _focusAnim.Stop();
                 _focusAnim.Clear();
             }
-            _focusAnim.AnimateTo(this, "Scale", new Vector3(target, target, 1f));
+            _focusAnim.AnimateTo(this, "Scale", new Vector3(targetScale, targetScale, 1f));
+            if (_focusFillLayer is not null)
+            {
+                _focusAnim.AnimateTo(_focusFillLayer, "Opacity", targetFillOpacity, 0, 200);
+            }
             _focusAnim.Play();
         }
         catch
         {
-            Scale = new Vector3(target, target, 1f);
+            Scale = new Vector3(targetScale, targetScale, 1f);
+            if (_focusFillLayer is not null)
+            {
+                _focusFillLayer.Opacity = targetFillOpacity;
+            }
         }
     }
 }

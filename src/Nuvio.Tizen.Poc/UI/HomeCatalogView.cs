@@ -135,6 +135,7 @@ public sealed class HomeCatalogView : View
     private bool _autoRotatePaused;
     private bool _inlineTrailerActive;
     private bool _inlineTrailerLoading;
+    private bool _heroTrailerRestoringCover;
     private Animation? _heroTrailerFadeAnim;
     private long _lastManualHeroSwitchTicks;
     private Animation? _heroTransitionAnim;
@@ -155,7 +156,7 @@ public sealed class HomeCatalogView : View
     public event Action<CatalogItem>? ItemLongPressed;
     public event Action<CatalogItem>? HeroPlayRequested;
     public event Action<CatalogItem>? HeroTrailerRequested;
-    public event Action? InlineTrailerCancelRequested;
+    public event Action<bool>? InlineTrailerCancelRequested;
     public event Action<CatalogItem>? HeroToggleLibraryRequested;
     public event Action<WatchProgressEntry>? ContinueWatchingFocused;
     public event Action<WatchProgressEntry>? ContinueWatchingActivated;
@@ -437,8 +438,9 @@ public sealed class HomeCatalogView : View
 
     public void SetAutoRotatePaused(bool paused) => _autoRotatePaused = paused;
 
-    public void SetInlineTrailerState(bool playing, bool loading)
+    public void SetInlineTrailerState(bool playing, bool loading, Action? onCoverRestored = null)
     {
+        bool wasPlaying = _inlineTrailerActive;
         _inlineTrailerActive = playing;
         _inlineTrailerLoading = loading;
         _autoRotatePaused = playing || loading;
@@ -459,6 +461,7 @@ public sealed class HomeCatalogView : View
 
         if (playing)
         {
+            _heroTrailerRestoringCover = false;
             try
             {
                 _heroSlideGen++;
@@ -477,7 +480,7 @@ public sealed class HomeCatalogView : View
             {
                 _heroTrailerFadeAnim = new Animation(340)
                 {
-                    DefaultAlphaFunction = new AlphaFunction(AlphaFunction.BuiltinFunctions.EaseOutSine)
+                    DefaultAlphaFunction = new AlphaFunction(new Vector2(0.22f, 1.0f), new Vector2(0.36f, 1.0f))
                 };
                 _heroTrailerFadeAnim.AnimateTo(_heroBackdropLayer, "Opacity", 0.0f);
                 _heroTrailerFadeAnim.Play();
@@ -487,12 +490,48 @@ public sealed class HomeCatalogView : View
                 _heroBackdropLayer.Opacity = 0.0f;
             }
         }
+        else if (wasPlaying && onCoverRestored is not null && _heroStage != HeroScrollStage.Collapsed)
+        {
+            // Crossfade suave (~300ms) do vídeo em reprodução para a imagem estática de capa antes/durante o scroll vertical
+            _heroTrailerRestoringCover = true;
+            _heroActiveHost.PositionX = 0f;
+            _heroBackdropLayer.Show();
+            try
+            {
+                var anim = new Animation(300)
+                {
+                    DefaultAlphaFunction = new AlphaFunction(new Vector2(0.22f, 1.0f), new Vector2(0.36f, 1.0f))
+                };
+                anim.AnimateTo(_heroBackdropLayer, "Opacity", 1.0f);
+                anim.Finished += (_, _) =>
+                {
+                    _heroTrailerRestoringCover = false;
+                    if (!_inlineTrailerActive)
+                    {
+                        BackgroundColor = NuvioThemeTokens.SlateBackground;
+                        _heroBackdropLayer.Opacity = _heroStage == HeroScrollStage.Collapsed ? 0.0f : 1.0f;
+                        onCoverRestored();
+                    }
+                };
+                _heroTrailerFadeAnim = anim;
+                anim.Play();
+            }
+            catch
+            {
+                _heroTrailerRestoringCover = false;
+                BackgroundColor = NuvioThemeTokens.SlateBackground;
+                _heroBackdropLayer.Opacity = 1.0f;
+                onCoverRestored();
+            }
+        }
         else
         {
             // Restaura fundo e capa opacos IMEDIATAMENTE antes de desligar o vídeo nativo (zero vazamento da TV!)
+            _heroTrailerRestoringCover = false;
             BackgroundColor = NuvioThemeTokens.SlateBackground;
             _heroActiveHost.PositionX = 0f;
             _heroBackdropLayer.Opacity = _heroStage == HeroScrollStage.Collapsed ? 0.0f : 1.0f;
+            onCoverRestored?.Invoke();
         }
     }
 
@@ -521,7 +560,7 @@ public sealed class HomeCatalogView : View
     public void SetContentFilter(string filter)
     {
         if (string.Equals(_activeFilter, filter, StringComparison.OrdinalIgnoreCase)) return;
-        if (IsInlineTrailerActiveOrLoading) InlineTrailerCancelRequested?.Invoke();
+        if (IsInlineTrailerActiveOrLoading) InlineTrailerCancelRequested?.Invoke(false);
         _activeFilter = filter;
         _lastDataSignature = string.Empty;
         ResetScrollToTop();
@@ -1091,7 +1130,7 @@ private void AddContinueWatchingRow(List<WatchProgressEntry> items)
         int rowIdx = _rowBindings.Count;
         const float containerH = 330f;
         const float scrollRowH = 298f;
-        const float focusScale = 1.09f;
+        const float focusScale = 1.08f;
 
         var container = new View
         {
@@ -1142,7 +1181,7 @@ private void AddContinueWatchingRow(List<WatchProgressEntry> items)
             focusedBackground: cardBacking,
             focusRingColor: Color.Transparent,
             cornerRadius: NuvioUiComponents.CardCornerRadius,
-            focusedScale: 1.09f,
+            focusedScale: 1.08f,
             borderless: true,
             enableDepthShadow: true);
         NuvioUiComponents.ApplyRoundedCorners(card, NuvioUiComponents.CardCornerRadius);
@@ -1276,7 +1315,7 @@ private void AddContinueWatchingRow(List<WatchProgressEntry> items)
         float cardGap = isLandscape ? 28f : 34f;
         float scrollRowH = isLandscape ? 690f : 443f;
         float containerH = isLandscape ? 722f : 475f;
-        float focusScale = isLandscape ? 1.05f : 1.09f;
+        float focusScale = isLandscape ? 1.05f : 1.08f;
         int imgW = (int)cardW;
         int imgH = (int)cardH;
         int logoW = isLandscape ? 280 : 218;
@@ -1371,7 +1410,7 @@ private void AddContinueWatchingRow(List<WatchProgressEntry> items)
     {
         float cardW = isLandscape ? 560f : 262f;
         float cardH = isLandscape ? 640f : 393f;
-        float focusScale = isLandscape ? 1.05f : 1.09f;
+        float focusScale = isLandscape ? 1.05f : 1.08f;
         int imgW = (int)cardW;
         int imgH = (int)cardH;
         int logoW = isLandscape ? 280 : 218;
@@ -1828,7 +1867,7 @@ private void AddContinueWatchingRow(List<WatchProgressEntry> items)
     private void CycleSpotlight(int delta)
     {
         if (_heroSpotlights.Count <= 1) return;
-        if (IsInlineTrailerActiveOrLoading) InlineTrailerCancelRequested?.Invoke();
+        if (IsInlineTrailerActiveOrLoading) InlineTrailerCancelRequested?.Invoke(false);
         _heroIndex = (_heroIndex + delta + _heroSpotlights.Count) % _heroSpotlights.Count;
         ApplyHeroItem(_heroSpotlights[_heroIndex], animate: true, slideDirection: delta);
         UpdateHeroDotsVisual();
@@ -1954,7 +1993,7 @@ private void AddContinueWatchingRow(List<WatchProgressEntry> items)
 
     private void OnRowEntered(int rowIdx, int colIdx)
     {
-        if (IsInlineTrailerActiveOrLoading) InlineTrailerCancelRequested?.Invoke();
+        if (IsInlineTrailerActiveOrLoading) InlineTrailerCancelRequested?.Invoke(true);
         SetActiveRowHeader(rowIdx, colIdx);
         ScheduleHydrateRowsAround(rowIdx);
         if (_rowBindings.Count > 0 && rowIdx >= _rowBindings.Count - 4)
@@ -2016,7 +2055,7 @@ private void AddContinueWatchingRow(List<WatchProgressEntry> items)
             }
             if (_heroTransitionAnim is null)
             {
-                _heroTransitionAnim = new Animation(320)
+                _heroTransitionAnim = new Animation(440)
                 {
                     DefaultAlphaFunction = new AlphaFunction(new Vector2(0.22f, 1.0f), new Vector2(0.36f, 1.0f))
                 };
@@ -2035,8 +2074,11 @@ private void AddContinueWatchingRow(List<WatchProgressEntry> items)
                 _heroTransitionAnim.Clear();
             }
 
-            // Pure GPU PositionY transforms (no heavy 4-layer full-screen alpha blending during vertical scroll!)
-            _heroBackdropLayer.Opacity = 1f;
+            // Pure GPU PositionY transforms (preserva _heroBackdropLayer.Opacity enquanto o crossfade do trailer estiver em curso!)
+            if (!_heroTrailerRestoringCover && !_inlineTrailerActive)
+            {
+                _heroBackdropLayer.Opacity = 1f;
+            }
             _heroContentLayer.Opacity = 1f;
             _heroLeftScrim.Opacity = 1f;
             _heroBottomScrim.Opacity = 1f;
@@ -2068,10 +2110,10 @@ private void AddContinueWatchingRow(List<WatchProgressEntry> items)
         if (centerRow == _lastHydratedRow) return;
         _pendingHydrateRow = centerRow;
 
-        // Wait 360ms (AFTER the 320ms vertical scroll animation completes!) so GPU texture uploads NEVER stutter mid-scroll!
+        // Wait 470ms (AFTER the 440ms vertical scroll animation completes!) so GPU texture uploads NEVER stutter mid-scroll!
         if (_hydrateDebounceTimer is null)
         {
-            _hydrateDebounceTimer = new global::Tizen.NUI.Timer(360u);
+            _hydrateDebounceTimer = new global::Tizen.NUI.Timer(470u);
             _hydrateDebounceTimer.Tick += (_, _) =>
             {
                 _hydrateDebounceTimer.Stop();
@@ -2118,15 +2160,28 @@ private void AddContinueWatchingRow(List<WatchProgressEntry> items)
             }
         }
 
-        // 2. Carrega com fade-in suave (0 -> 1) os novos cards que acabaram de entrar na janela visível
+        // 2. Carrega com fade-in suave os novos cards que entraram na janela (e re-tenta qualquer card visível que ficou sem textura!)
         for (int c = desiredStart; c <= desiredEnd; c++)
         {
             bool alreadyHydrated = prevStart >= 0 && c >= prevStart && c <= prevEnd;
-            if (alreadyHydrated) continue;
+            if (alreadyHydrated && !IsCardMissingVisibleTexture(b, c)) continue;
             HydrateCardImages(b, c);
         }
 
         _rowBindings[rowIdx] = b with { HydratedStartCard = desiredStart, HydratedEndCard = desiredEnd };
+    }
+
+    private static bool IsCardMissingVisibleTexture(RowBinding b, int cardIdx)
+    {
+        int baseIdx = cardIdx * 2;
+        if (baseIdx < 0 || baseIdx >= b.ImageTargets.Count) return false;
+        var (posterImg, posterUrl, _, _, _) = b.ImageTargets[baseIdx];
+        if (!string.IsNullOrWhiteSpace(posterUrl) &&
+            (string.IsNullOrEmpty(posterImg.ResourceUrl) || posterImg.Opacity < 0.05f))
+        {
+            return true;
+        }
+        return false;
     }
 
     private void HydrateCardImages(RowBinding b, int cardIdx)
@@ -2371,7 +2426,7 @@ private void AddContinueWatchingRow(List<WatchProgressEntry> items)
     {
         if (e.Key.State == Key.StateType.Down && e.Key.KeyPressedName == "Left")
         {
-            if (IsInlineTrailerActiveOrLoading) InlineTrailerCancelRequested?.Invoke();
+            if (IsInlineTrailerActiveOrLoading) InlineTrailerCancelRequested?.Invoke(false);
             OpenSidebarRequested?.Invoke();
             return true;
         }

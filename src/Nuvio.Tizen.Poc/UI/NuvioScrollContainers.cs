@@ -156,9 +156,9 @@ public sealed class NuvioScrollRow : View
         {
             if (_scrollAnim is null)
             {
-                _scrollAnim = new Animation(360)
+                _scrollAnim = new Animation(330)
                 {
-                    DefaultAlphaFunction = new AlphaFunction(new Vector2(0.22f, 0.90f), new Vector2(0.30f, 1.0f))
+                    DefaultAlphaFunction = new AlphaFunction(new Vector2(0.22f, 1.0f), new Vector2(0.36f, 1.0f))
                 };
             }
             else
@@ -293,7 +293,7 @@ public sealed class NuvioVerticalList : View
         {
             if (_scrollAnim is null)
             {
-                _scrollAnim = new Animation(320)
+                _scrollAnim = new Animation(440)
                 {
                     DefaultAlphaFunction = new AlphaFunction(new Vector2(0.22f, 1.0f), new Vector2(0.36f, 1.0f))
                 };

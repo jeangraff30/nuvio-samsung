@@ -192,7 +192,8 @@ public static class NuvioUiComponents
             cornerRadius: height / 2f,
             focusedScale: 1.06f,
             borderless: true,
-            enableDepthShadow: true)
+            enableDepthShadow: true,
+            animateBackgroundFill: true)
         {
             Position = new Position(x, y)
         };
@@ -333,9 +334,10 @@ public static class NuvioUiComponents
             focusedBackground: NuvioThemeTokens.Accent,
             focusRingColor: Color.Transparent,
             cornerRadius: diameter / 2f,
-            focusedScale: 1.09f,
+            focusedScale: 1.06f,
             borderless: true,
-            enableDepthShadow: true)
+            enableDepthShadow: true,
+            animateBackgroundFill: true)
         {
             Position = new Position(x, y)
         };
@@ -391,8 +393,9 @@ public static class NuvioUiComponents
             focusedBackground: Color.White,
             focusRingColor: Color.Transparent,
             cornerRadius: diameter / 2f,
-            focusedScale: 1.10f,
-            borderless: true)
+            focusedScale: 1.06f,
+            borderless: true,
+            animateBackgroundFill: true)
         {
             Position = new Position(x, y)
         };

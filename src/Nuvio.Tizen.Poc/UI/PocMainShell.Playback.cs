@@ -1550,23 +1550,35 @@ public sealed partial class PocMainShell
         StopInlineHeroTrailer();
     }
 
-    private void StopInlineHeroTrailer()
+    private void StopInlineHeroTrailer(bool smoothCrossfade = false)
     {
         var prevCts = Interlocked.Exchange(ref _heroInlineTrailerCts, null);
         try { prevCts?.Cancel(); } catch { }
 
+        void FinalizeStop()
+        {
+            _dashboardContainer.BackgroundColor = NuvioThemeTokens.Background;
+            if (!_player.IsInPlaybackMode && _windowTransparent)
+            {
+                RestoreWindowOpaqueImmediate();
+            }
+            if (_player.IsInlineTrailerPlaying)
+            {
+                _ = _player.StopInlineTrailerAsync();
+            }
+        }
+
+        if (smoothCrossfade &&
+            _homeView.IsInlineTrailerActiveOrLoading &&
+            _player.IsInlineTrailerPlaying &&
+            _activeScreen is ActiveScreen.Home or ActiveScreen.Movies or ActiveScreen.Series)
+        {
+            _homeView.SetInlineTrailerState(playing: false, loading: false, onCoverRestored: FinalizeStop);
+            return;
+        }
+
         _homeView.SetInlineTrailerState(playing: false, loading: false);
-        _dashboardContainer.BackgroundColor = NuvioThemeTokens.Background;
-
-        if (!_player.IsInPlaybackMode && _windowTransparent)
-        {
-            RestoreWindowOpaqueImmediate();
-        }
-
-        if (_player.IsInlineTrailerPlaying)
-        {
-            _ = _player.StopInlineTrailerAsync();
-        }
+        FinalizeStop();
     }
 
     private async Task PlayHeroTrailerAsync(CatalogItem item)
